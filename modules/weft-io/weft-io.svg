@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="64" height="64" version="1.1" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <style id="current-color-scheme" type="text/css">
+      .ColorScheme-Text { color:#444444; }
+      .ColorScheme-Highlight { color:#3daee9; }
+    </style>
+  </defs>
+  <!-- board outline -->
+  <rect x="9" y="6" width="46" height="52" rx="5" ry="5" fill="none" stroke="currentColor" stroke-width="3" class="ColorScheme-Text"/>
+  <!-- pin header stubs, left and right -->
+  <g fill="currentColor" class="ColorScheme-Text">
+    <rect x="3" y="13" width="6" height="3"/>
+    <rect x="3" y="21" width="6" height="3"/>
+    <rect x="3" y="29" width="6" height="3"/>
+    <rect x="3" y="37" width="6" height="3"/>
+    <rect x="3" y="45" width="6" height="3"/>
+    <rect x="55" y="13" width="6" height="3"/>
+    <rect x="55" y="21" width="6" height="3"/>
+    <rect x="55" y="29" width="6" height="3"/>
+    <rect x="55" y="37" width="6" height="3"/>
+    <rect x="55" y="45" width="6" height="3"/>
+  </g>
+  <!-- warp threads (vertical) -->
+  <g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" class="ColorScheme-Text">
+    <path d="M22 14 V50"/>
+    <path d="M32 14 V50"/>
+    <path d="M42 14 V50"/>
+  </g>
+  <!-- weft thread (horizontal, weaving through) -->
+  <path d="M14 24 C18 18, 26 18, 27 24 S36 30, 37 24 S46 18, 50 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" class="ColorScheme-Highlight"/>
+  <path d="M14 40 C18 46, 26 46, 27 40 S36 34, 37 40 S46 46, 50 40" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" class="ColorScheme-Highlight"/>
+</svg>

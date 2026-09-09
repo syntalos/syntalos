@@ -1,0 +1,14 @@
+# Hardware-in-the-loop test: needs a Raspberry Pi Pico running the Weft firmware
+# (https://github.com/syntalos/weft), adjust device_serial in the project to your board.
+# Run manually with:
+#   ./tests/run-project-test.py --syntalos-bin build/dev/src/syntalos --manifest tests/demos/device-dependent/weft-io-hwtest.toml
+[test]
+name = "Weft I/O Hardware Test"
+project_file = "WeftIOHardwareTest.syct"
+run_duration_sec = 8
+expected_exit_code = 0
+expected_datasets = ["weft_analog", "weft_events"]
+expected_stdout_contains = [
+    "Connected to Weft board",
+    "Clock synchronizer calibrated",
+]

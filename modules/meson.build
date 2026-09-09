@@ -57,6 +57,7 @@ subdir('hwline-userctl')
 subdir('galdur-stim')
 subdir('onix-commutator')
 subdir('sp210-pressuresense')
+subdir('weft-io')
 
 # Scripting
 subdir('pyscript')
