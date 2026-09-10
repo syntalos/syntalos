@@ -12,6 +12,7 @@ option('modules',
            'intan-rhx',      # Intan RHX DAQ module
            'miniscope',      # UCLA Miniscope module
            'open-ephys-acq', # Open Ephys Acquisition Board module
+           'p5sketch',       # p5.js sketch module (requires QtWebEngine)
            'signalfilter',   # Filter signal blocks
            'spikeglx',       # SpikeGLX remote-control module
        ],
@@ -21,6 +22,7 @@ option('modules',
            'intan-rhx',
            'miniscope',
            'open-ephys-acq',
+           'p5sketch',
            'signalfilter',
            'spikeglx',
        ],

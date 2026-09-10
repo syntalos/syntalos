@@ -210,12 +210,19 @@ def validate_edl_dataset(dataset, spec):
             return False, msg
         print(f"    OK: dataset '{name}' tsync: {msg}")
 
-    # video data: decode through edlio and count frames
+    # video data: decode through edlio, count frames and check their size
     if "video" in spec:
         cfg = spec["video"]
         min_frames = cfg.get("min_frames", 0)
+        min_width = cfg.get("min_width", 0)
+        min_height = cfg.get("min_height", 0)
+        n_frames = 0
+        width, height = 0, 0
         try:
-            n_frames = sum(1 for _ in dataset.read_data())
+            for frame in dataset.read_data():
+                if n_frames == 0:
+                    height, width = frame.mat.shape[:2]
+                n_frames += 1
         except Exception as e:
             return False, f"Failed to read video data of dataset '{name}': {e}"
         if n_frames < min_frames:
@@ -223,7 +230,12 @@ def validate_edl_dataset(dataset, spec):
                 False,
                 f"Dataset '{name}' video has {n_frames} frames but expected at least {min_frames}",
             )
-        print(f"    OK: dataset '{name}' video: {n_frames} frames decoded")
+        if n_frames > 0 and (width < min_width or height < min_height):
+            return (
+                False,
+                f"Dataset '{name}' video is {width}x{height} but expected at least {min_width}x{min_height}",
+            )
+        print(f"    OK: dataset '{name}' video: {n_frames} frames decoded ({width}x{height})")
 
     # CSV table data (edlio yields rows as list[str], ';'-delimited, row 0 = header)
     if "csv" in spec:

@@ -219,6 +219,9 @@ gui_project_test_runner = find_program('run-project-test.py')
 
 test_gui_env = environment()
 test_gui_env.set('MIMALLOC_SHOW_ERRORS', '1')
+# for the p5sketch module (QtWebEngine): fetch web components unattended, run Chromium headless-friendly
+test_gui_env.set('SY_P5SKETCH_AUTO_DOWNLOAD', '1')
+test_gui_env.set('QTWEBENGINE_CHROMIUM_FLAGS', '--no-sandbox --disable-gpu')
 
 test_manifests = [
     'scenarios/inactive-subscriptions-test.toml',
@@ -248,6 +251,9 @@ if 'open-ephys-acq' in modules_enabled
 endif
 if 'spikeglx' in modules_enabled
     test_manifests += 'scenarios/spikeglx-remote-test.toml'
+endif
+if 'p5sketch' in modules_enabled
+    test_manifests += 'scenarios/p5sketch-smoketest.toml'
 endif
 
 if get_option('gui-tests')

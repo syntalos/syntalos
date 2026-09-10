@@ -536,6 +536,9 @@ std::unique_ptr<SyntalosLink> initSyntalosModuleLink(const ModuleInitOptions &op
  */
 auto moduleCacheDir(bool create = true) -> std::expected<fs::path, std::string>;
 
+/// The module type ID comes from Syntalos, a string here would silently be read as "create"
+void moduleCacheDir(const char *) = delete;
+
 /**
  * @brief Get the directory the module is installed in / run from.
  *

@@ -1,0 +1,157 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Syntalos p5.js Studio</title>
+  <link rel="stylesheet" href="sy-p5://assets/codemirror-5.65.21/codemirror.min.css">
+  <link rel="stylesheet" href="sy-p5://assets/codemirror-5.65.21/theme/material-darker.min.css">
+  <link rel="stylesheet" href="sy-p5://app/studio/studio.css">
+  <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+  <script src="sy-p5://assets/codemirror-5.65.21/codemirror.min.js"></script>
+  <script src="sy-p5://assets/codemirror-5.65.21/mode/javascript/javascript.min.js"></script>
+  <script src="sy-p5://assets/codemirror-5.65.21/addon/edit/closebrackets.min.js"></script>
+  <script src="sy-p5://assets/codemirror-5.65.21/addon/edit/matchbrackets.min.js"></script>
+</head>
+<body>
+  <div id="toolbar">
+    <button id="btn-play" class="primary" title="Load the sketch into the Stage (Ctrl+Enter)">&#9654; Play</button>
+    <button id="btn-stop" title="Stop the sketch">&#9632; Stop</button>
+    <button id="btn-stage" title="Show the Stage window">Show Stage</button>
+    <button id="btn-fullscreen" title="Show the Stage on the whole screen, Esc leaves it again">Fullscreen</button>
+    <label class="check" title="Load the sketch into the Stage shortly after every change">
+      <input type="checkbox" id="opt-auto-refresh"> Auto-refresh</label>
+    <span class="spacer"></span>
+    <span id="status-assets" class="pill" hidden></span>
+    <span id="status-state" class="pill"></span>
+    <a href="https://p5js.org/reference/" title="Open the p5.js reference in your browser">p5.js reference</a>
+  </div>
+
+  <div id="main">
+    <div id="editor-pane">
+      <textarea id="editor" hidden></textarea>
+      <div id="asset-banner" hidden>
+        <span id="asset-banner-text"></span>
+        <button id="btn-download">Download now</button>
+      </div>
+    </div>
+
+    <div id="sidebar">
+      <section id="ports">
+        <h2>Ports</h2>
+        <p class="hint">Ports connect the sketch to other modules. Their IDs are what <code>syntalos.onData()</code>, <code>syntalos.onFrame()</code> and <code>syntalos.send()</code> expect.</p>
+        <table id="ports-table">
+          <thead><tr><th></th><th>ID</th><th>Title</th><th>Type</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <template id="port-row">
+          <tr>
+            <td class="dir"></td>
+            <td><input type="text" class="p-id"></td>
+            <td><input type="text" class="p-title"></td>
+            <td><select class="p-type"></select></td>
+            <td class="rm"><button class="small" title="Remove port">×</button></td>
+          </tr>
+        </template>
+        <div class="row">
+          <button id="btn-add-in">+ Input</button>
+          <button id="btn-add-out">+ Output</button>
+          <span class="spacer"></span>
+          <span id="ports-pending" class="pending" hidden>Not applied yet</span>
+          <button id="btn-apply-ports" class="primary">Apply</button>
+        </div>
+        <div id="ports-error" class="error" hidden></div>
+      </section>
+
+      <section>
+        <h2>Stage</h2>
+        <label class="check"><input type="checkbox" id="opt-fullscreen"> Fullscreen during runs</label>
+        <label>Screen <select id="opt-screen"></select></label>
+        <label class="check" title="Off: every pixel of the canvas is one pixel of the screen. On: the canvas fills the Stage.">
+          <input type="checkbox" id="opt-scale-to-fit"> Scale the canvas to fit</label>
+        <p class="hint">Canvas size: <span id="canvas-size"></span></p>
+      </section>
+
+      <section>
+        <h2>Recording</h2>
+        <label class="check"><input type="checkbox" id="opt-capture"> Record the canvas as video</label>
+        <label>Port for the video <select id="opt-capture-port"></select></label>
+        <label>Video frames per second <input type="number" id="opt-capture-fps" min="1" max="120"></label>
+        <label>Incoming frames per second, at most <input type="number" id="opt-frame-in-fps" min="1" max="120"></label>
+      </section>
+
+      <section>
+        <h2>Files</h2>
+        <p class="hint">Images, fonts, sounds and other files of the sketch are kept in a folder next to the project. The sketch loads them by name, like <code>loadImage('cat.png')</code>.</p>
+        <label>Folder name <input type="text" id="opt-files-dir"></label>
+        <p class="hint" id="files-path"></p>
+        <div class="row"><button id="btn-open-files">Open folder</button></div>
+        <label>Camera and microphone
+          <select id="opt-media-access">
+            <option value="ask">Ask when the sketch wants them</option>
+            <option value="allowed">Allowed</option>
+            <option value="denied">Not allowed</option>
+          </select>
+        </label>
+      </section>
+
+      <section id="api-help">
+        <details>
+          <summary>What sketches can do</summary>
+          <p class="hint">Ports are named by their ID. Times are in microseconds since the run started, unless their name says otherwise.</p>
+          <dl>
+            <dt><code>syntalos.onData(port, (value, meta) =&gt; …)</code></dt>
+            <dd>Receive data. <code>value</code> is a table row (an array, numeric cells as numbers),
+              a line reading <code>{lineId, value, timeUsec}</code>,
+              a control command <code>{kind, command, durationMsec}</code> or
+              a signal block <code>{timestamps, data, channels, stride, truncated}</code>.
+              <code>meta.timeUsec</code> is when it arrived, for rows <code>meta.columns</code> has the column names.
+              The timestamps of a signal block are those of its source, <code>meta.timeUnit</code>
+              (like <code>'microseconds'</code> or <code>'index'</code>) and <code>meta.sampleRate</code> say what they are.</dd>
+            <dt><code>syntalos.onFrame(port, (img, meta) =&gt; …)</code></dt>
+            <dd>Receive video frames as <code>p5.Image</code>, with <code>meta</code> = <code>{index, timeUsec, width, height}</code>.
+              <code>syntalos.frame(port)</code> and <code>syntalos.frameMeta(port)</code> return the latest one.</dd>
+            <dt><code>syntalos.send(port, value)</code></dt>
+            <dd>Send to an output port: a table row (an array, or one value),
+              a control command (<code>'start'</code>, <code>'pause'</code>, <code>'stop'</code>, <code>'step'</code>,
+              or <code>{kind, command, durationMsec}</code> with the kind <code>'custom'</code>)
+              or a line command <code>{kind, lineId, value, durationUsec, flags}</code>
+              (kinds: <code>setMode</code>, <code>writeDigital</code>, <code>writeAnalog</code>,
+              <code>writeDigitalPulse</code>, <code>writeAnalogPulse</code>, <code>custom</code>).</dd>
+            <dt><code>syntalos.send(port, row, {time: true})</code></dt>
+            <dd>Send a table row with the time as its first cell. Syntalos adds the time when the row arrives,
+              which is more exact than <code>syntalos.time()</code>.</dd>
+            <dt><code>syntalos.event(port, name, ...values)</code></dt>
+            <dd>Record that something happened: short for <code>syntalos.send(port, [name, ...values], {time: true})</code>.</dd>
+            <dt><code>syntalos.setColumns(port, names)</code></dt>
+            <dd>Name the columns of a table output, like <code>['Time [µs]', 'Event', 'Value']</code>.
+              Call it in <code>setup()</code>, the names are used from the next run on.</dd>
+            <dt><code>syntalos.sendCanvas(port, source)</code></dt>
+            <dd>Send the canvas (or a <code>p5.Graphics</code>, if given) as a video frame. "Record the canvas as video" does this for you.</dd>
+            <dt><code>syntalos.time()</code></dt>
+            <dd>Time since the run started, -1 if there is none. It is only good to about a millisecond.</dd>
+            <dt><code>syntalos.isRunning</code>, <code>syntalos.onStart(fn)</code>, <code>syntalos.onStop(fn)</code></dt>
+            <dd>Whether a run is active, and functions to call when one starts or stops.
+              If the sketch is loaded during a run, <code>onStart</code> functions are called right after <code>setup()</code>.</dd>
+            <dt><code>print(...)</code>, <code>console.log(...)</code></dt>
+            <dd>Write to the console below.</dd>
+          </dl>
+          <p class="hint">Nothing is sent or recorded outside of a run. An error in the sketch stops the run, unless the
+            sketch was changed while the run was active.</p>
+          <p class="hint"><a href="https://syntalos.org/docs/modules/p5sketch/">Full module documentation</a></p>
+        </details>
+      </section>
+    </div>
+  </div>
+
+  <div id="console-pane">
+    <div id="console-toolbar">
+      <span>Console</span>
+      <span class="spacer"></span>
+      <button id="btn-clear-console">Clear</button>
+    </div>
+    <div id="console"></div>
+  </div>
+
+  <script src="sy-p5://app/studio/studio.js"></script>
+</body>
+</html>

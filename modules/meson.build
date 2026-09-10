@@ -63,6 +63,9 @@ subdir('weft-io')
 subdir('pyscript')
 subdir('cpp-workbench')
 subdir('upy-workbench')
+if 'p5sketch' in modules_enabled
+    subdir('p5sketch')
+endif
 
 # Electrophysiology
 if 'intan-rhx' in modules_enabled

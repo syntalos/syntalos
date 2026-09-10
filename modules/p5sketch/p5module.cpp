@@ -1,0 +1,974 @@
+/*
+ * Copyright (C) 2026 Matthias Klumpp <matthias@tenstral.net>
+ *
+ * Licensed under the GNU Lesser General Public License Version 3
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License as published by
+ * the Free Software Foundation, either version 3 of the license, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include "p5module.h"
+
+#include <QCoreApplication>
+#include <QDeadlineTimer>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFile>
+#include <QMessageBox>
+#include <QSocketNotifier>
+#include <QWebChannel>
+#include <QWebEngineProfile>
+#include <QWebEngineSettings>
+#include <QWebEngineView>
+#include <algorithm>
+
+#include "assetmanager.h"
+#include "dataconvert.h"
+#include "framesocket.h"
+#include "schemehandler.h"
+#include "stagewindow.h"
+#include "webbridge.h"
+
+using namespace Syntalos;
+using namespace Syntalos::P5;
+
+SY_DEFINE_LOG_CATEGORY(logP5, "p5sketch");
+
+static QString readTextFile(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        SY_LOG_ERROR(logP5, "Unable to read {}: {}", path.toStdString(), f.errorString().toStdString());
+        return {};
+    }
+    return QString::fromUtf8(f.readAll());
+}
+
+P5SketchModule::P5SketchModule(SyntalosLink *slink, const QString &moduleDir, QObject *parent)
+    : QObject(parent),
+      SyntalosLinkModule(slink),
+      m_link(slink),
+      m_moduleDir(moduleDir)
+{
+    m_settings = SketchSettings::defaults(
+        readTextFile(QDir(m_moduleDir).filePath(QStringLiteral("stage/default-sketch.js"))));
+
+    m_assets = new AssetManager(this);
+    m_frameSocket = new FrameSocketServer(this);
+    m_stageBridge = new StageBridge(this);
+    m_studioBridge = new StudioBridge(this);
+
+    connect(m_assets, &AssetManager::downloadProgress, this, &P5SketchModule::logInfo);
+    connect(m_assets, &AssetManager::downloadFinished, this, [this](bool success, const QString &error) {
+        if (!success) {
+            logError(error);
+            logInfo(m_assets->manualInstructions());
+            return;
+        }
+
+        // the pages failed to load their scripts before, so they have to be loaded again
+        logInfo(QStringLiteral("p5.js and the editor are available now."));
+        if (m_studio)
+            m_studio->view()->reload();
+        if (m_stageState != StageState::BLANK)
+            reloadSketch(Reload::AUTOMATIC);
+    });
+
+    connect(m_frameSocket, &FrameSocketServer::frameReceived, this, &P5SketchModule::onFrameFromSketch);
+    connect(m_frameSocket, &FrameSocketServer::warning, this, &P5SketchModule::logWarning);
+    if (const auto started = m_frameSocket->start(); !started)
+        logError(QStringLiteral("Images can not be exchanged with the sketch: %1").arg(started.error()));
+
+    m_anchorTimer.setInterval(1000);
+    connect(&m_anchorTimer, &QTimer::timeout, this, &P5SketchModule::sendTimeAnchor);
+
+    m_link->setShowSettingsCallback([this]() {
+        showStudio();
+    });
+    m_link->setShowDisplayCallback([this]() {
+        showStage(m_settings.options.fullscreen);
+    });
+    m_link->setModuleNameChangedCallback([this](const std::string &) {
+        updateWindowTitles();
+    });
+
+    if (const auto res = applyPorts(m_settings.ports); !res)
+        SY_LOG_ERROR(logP5, "Failed to register default ports: {}", res.error().toStdString());
+
+    // service the Syntalos link from the Qt event loop, whenever it has something for us
+    m_linkNotifier = new QSocketNotifier(m_link->eventFd(), QSocketNotifier::Read, this);
+    connect(m_linkNotifier, &QSocketNotifier::activated, this, &P5SketchModule::processLinkEvents);
+
+    // termination signals do not show up on the link's event descriptor
+    m_linkTimer.setInterval(250);
+    connect(&m_linkTimer, &QTimer::timeout, this, &P5SketchModule::processLinkEvents);
+    m_linkTimer.start();
+
+    setState(ModuleState::IDLE);
+}
+
+P5SketchModule::~P5SketchModule()
+{
+    // the pages must be gone before their profile
+    delete m_stage;
+    delete m_studio;
+    delete m_profile;
+}
+
+void P5SketchModule::processLinkEvents()
+{
+    // waitWhile() runs the event loop from within a link callback
+    if (m_inLinkEvents)
+        return;
+    m_inLinkEvents = true;
+    awaitData(0);
+    m_inLinkEvents = false;
+
+    if (m_link->isShutdownPending())
+        shutdown();
+}
+
+void P5SketchModule::waitWhile(const std::function<bool()> &condition, int timeoutMsec)
+{
+    // The link can not be serviced before its callback returns, so its descriptor stays readable.
+    // This would keep the event loop from ever sleeping.
+    m_linkNotifier->setEnabled(false);
+
+    // the link timer wakes us up often enough to notice the deadline
+    QDeadlineTimer deadline(timeoutMsec);
+    while (condition() && !deadline.hasExpired())
+        QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
+
+    m_linkNotifier->setEnabled(true);
+}
+
+const SketchSettings &P5SketchModule::settings() const
+{
+    return m_settings;
+}
+
+AssetManager *P5SketchModule::assets() const
+{
+    return m_assets;
+}
+
+FrameSocketServer *P5SketchModule::frameSocket() const
+{
+    return m_frameSocket;
+}
+
+StageWindow *P5SketchModule::stage() const
+{
+    return m_stage;
+}
+
+void P5SketchModule::setSketch(const QString &source)
+{
+    m_settings.sketch = source;
+}
+
+bool P5SketchModule::portsEditable() const
+{
+    const auto s = state();
+    return s == ModuleState::IDLE || s == ModuleState::ERROR || s == ModuleState::INITIALIZING;
+}
+
+P5SketchModule::Port *P5SketchModule::findPort(const QString &id)
+{
+    const auto it = std::ranges::find(m_ports, id, [](const Port &port) {
+        return port.def.id;
+    });
+    return it != m_ports.end() ? &*it : nullptr;
+}
+
+P5SketchModule::Port *P5SketchModule::outputPort(const QString &id, BaseDataType::TypeId typeId)
+{
+    auto *port = findPort(id);
+    return port && port->out && port->def.typeId == typeId ? port : nullptr;
+}
+
+std::expected<P5SketchModule::Port, QString> P5SketchModule::registerPort(const PortDef &def)
+{
+    Port port;
+    port.def = def;
+    if (!def.isInput) {
+        auto res = m_link->registerOutputPort(def.id.toStdString(), def.title.toStdString(), def.typeId);
+        if (!res)
+            return std::unexpected(QString::fromStdString(res.error()));
+        port.out = *res;
+        return port;
+    }
+
+    auto res = m_link->registerInputPort(def.id.toStdString(), def.title.toStdString(), def.typeId);
+    if (!res)
+        return std::unexpected(QString::fromStdString(res.error()));
+    port.in = *res;
+    port.in->setNewDataCallback([this, id = def.id](BaseDataType &data) {
+        onInputData(id, data);
+    });
+    if (def.typeId == BaseDataType::Frame) {
+        port.in->setThrottleItemsPerSec(static_cast<uint>(m_settings.options.frameInMaxFps));
+        m_link->updateInputPort(port.in);
+    }
+    return port;
+}
+
+std::expected<void, QString> P5SketchModule::applyPorts(const QList<PortDef> &ports)
+{
+    if (const auto valid = SketchSettings::validatePorts(ports); !valid)
+        return valid;
+    if (!portsEditable())
+        return std::unexpected(QStringLiteral("Ports can not be changed while a run is being prepared or active."));
+
+    // drop the ports that are gone or changed direction or type, the others keep their connections
+    std::erase_if(m_ports, [&](const Port &port) {
+        const bool unchanged = std::ranges::any_of(ports, [&](const PortDef &def) {
+            return def.id == port.def.id && def.isInput == port.def.isInput && def.typeId == port.def.typeId;
+        });
+        if (unchanged)
+            return false;
+        if (port.in)
+            m_link->removeInputPort(port.in);
+        else
+            m_link->removeOutputPort(port.out);
+        return true;
+    });
+
+    // registering a port we already have updates its title and gives us the same port again
+    auto previous = std::exchange(m_ports, {});
+    std::expected<void, QString> result;
+    for (const auto &def : ports) {
+        auto port = registerPort(def);
+        if (!port) {
+            result = std::unexpected(port.error());
+            break;
+        }
+        m_ports.push_back(std::move(*port));
+    }
+    // if registering failed, the ports we did not get to are still registered and stay ours
+    for (auto &port : previous) {
+        if (!findPort(port.def.id))
+            m_ports.push_back(std::move(port));
+    }
+
+    // ports may be m_settings.ports itself, so replace it last
+    QList<PortDef> defs;
+    for (const auto &port : m_ports)
+        defs.append(port.def);
+    m_settings.ports = std::move(defs);
+
+    Q_EMIT m_stageBridge->portsChanged();
+    Q_EMIT m_studioBridge->portsChanged();
+
+    // the options must not point to ports that are gone
+    auto options = m_settings.options;
+    if (!outputPort(options.capturePort, BaseDataType::Frame))
+        options.capturePort.clear();
+    if (options != m_settings.options)
+        setOptions(options);
+
+    return result;
+}
+
+void P5SketchModule::setOptions(const SketchOptions &options)
+{
+    const auto prev = std::exchange(m_settings.options, options);
+    const auto &o = m_settings.options;
+
+    if (o.frameInMaxFps != prev.frameInMaxFps) {
+        for (auto &port : m_ports) {
+            if (port.in && port.def.typeId == BaseDataType::Frame) {
+                port.in->setThrottleItemsPerSec(static_cast<uint>(o.frameInMaxFps));
+                m_link->updateInputPort(port.in);
+            }
+        }
+    }
+
+    if (m_stage && m_stage->isVisible()
+        && (o.fullscreen != prev.fullscreen || o.fullscreenScreen != prev.fullscreenScreen))
+        m_stage->showOnScreen(o.fullscreen, o.fullscreenScreen);
+
+    updateSketchFilesDir();
+    Q_EMIT m_stageBridge->optionsChanged();
+    Q_EMIT m_studioBridge->optionsChanged();
+}
+
+QString P5SketchModule::sketchFilesPath() const
+{
+    if (m_projectDir.isEmpty())
+        return {};
+    return QDir(m_projectDir).filePath(m_settings.options.filesDir);
+}
+
+void P5SketchModule::updateSketchFilesDir()
+{
+    if (m_schemeHandler)
+        m_schemeHandler->setSketchFilesDir(sketchFilesPath());
+}
+
+void P5SketchModule::openSketchFiles()
+{
+    const auto path = sketchFilesPath();
+    if (path.isEmpty()) {
+        logWarning(QStringLiteral("Save the project first: the files of a sketch are kept in a folder next to it."));
+        return;
+    }
+    if (!QDir().mkpath(path)) {
+        logError(QStringLiteral("Unable to create the folder %1").arg(path));
+        return;
+    }
+    QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+}
+
+void P5SketchModule::ensureWebProfile()
+{
+    if (m_profile)
+        return;
+
+    // off-the-record profile: nothing is persisted to disk, all content is local anyway
+    m_profile = new QWebEngineProfile();
+    auto *settings = m_profile->settings();
+    settings->setAttribute(QWebEngineSettings::LocalContentCanAccessFileUrls, false);
+    settings->setAttribute(QWebEngineSettings::JavascriptCanAccessClipboard, true);
+    settings->setAttribute(QWebEngineSettings::ShowScrollBars, false);
+    settings->setAttribute(QWebEngineSettings::PlaybackRequiresUserGesture, false);
+
+    m_schemeHandler = new SyP5SchemeHandler(m_moduleDir, this);
+    m_profile->installUrlSchemeHandler(SyP5SchemeHandler::SCHEME, m_schemeHandler);
+    updateSketchFilesDir();
+}
+
+void P5SketchModule::ensureStudio()
+{
+    if (m_studio)
+        return;
+    ensureWebProfile();
+
+    m_studio = new WebWindow(m_profile);
+    m_studio->resize(1100, 760);
+    m_studio->enableEditContextMenu();
+
+    auto *channel = new QWebChannel(m_studio);
+    channel->registerObject(QStringLiteral("studio"), m_studioBridge);
+    m_studio->page()->setWebChannel(channel);
+
+    connect(m_studio, &WebWindow::closeRequested, this, [this] {
+        if (m_studioBridge->portEditsPending())
+            logWarning(QStringLiteral("The changes in the ports panel were not applied yet. Click Apply to use them."));
+    });
+    connect(
+        m_studio->page(),
+        &ConsolePage::consoleMessage,
+        this,
+        [](const QString &level, const QString &message, int line, const QString &source) {
+            // only problems of the editor page itself are of interest
+            if (level == QLatin1String("error"))
+                SY_LOG_ERROR(logP5, "Studio page: {} ({}:{})", message.toStdString(), source.toStdString(), line);
+        });
+
+    updateWindowTitles();
+    m_studio->view()->load(QUrl(QStringLiteral("sy-p5://app/studio/studio.html")));
+}
+
+void P5SketchModule::ensureStage()
+{
+    if (m_stage)
+        return;
+    ensureWebProfile();
+
+    m_stage = new StageWindow(m_profile);
+    m_stage->setCanvasSize(m_settings.options.canvasSize);
+
+    auto *channel = new QWebChannel(m_stage);
+    channel->registerObject(QStringLiteral("syntalos"), m_stageBridge);
+    m_stage->page()->setWebChannel(channel);
+
+    connect(m_stage->page(), &ConsolePage::consoleMessage, this, &P5SketchModule::appendConsole);
+    connect(m_stage->page(), &QWebEnginePage::permissionRequested, this, &P5SketchModule::onMediaPermissionRequested);
+    connect(
+        m_stage->page(),
+        &QWebEnginePage::renderProcessTerminated,
+        this,
+        [this](QWebEnginePage::RenderProcessTerminationStatus status, int exitCode) {
+            if (status == QWebEnginePage::NormalTerminationStatus)
+                return;
+            m_stageState = StageState::FAILED;
+            m_sketchError = QStringLiteral("The process that draws the sketch has crashed (exit code %1).")
+                                .arg(exitCode);
+            logError(m_sketchError);
+            raiseSketchError(m_sketchError);
+        });
+    connect(m_stage, &StageWindow::fullscreenChanged, m_studioBridge, &StudioBridge::stageFullscreenChanged);
+    connect(m_stage, &WebWindow::closeRequested, this, [this] {
+        if (state() != ModuleState::RUNNING)
+            return;
+        // a hidden page is not drawn anymore, which would stall the sketch and its recording
+        m_stage->page()->setVisible(true);
+        logInfo(QStringLiteral("The Stage was closed, the sketch keeps running without it until the run ends."));
+    });
+
+    updateWindowTitles();
+}
+
+void P5SketchModule::updateWindowTitles()
+{
+    auto name = QString::fromStdString(m_link->moduleName());
+    if (name.isEmpty())
+        name = QStringLiteral("p5.js Sketch");
+    if (m_studio)
+        m_studio->setWindowTitle(QStringLiteral("%1 - Studio").arg(name));
+    if (m_stage)
+        m_stage->setWindowTitle(QStringLiteral("%1 - Stage").arg(name));
+}
+
+void P5SketchModule::loadSketch()
+{
+    ensureStage();
+
+    auto page = readTextFile(QDir(m_moduleDir).filePath(QStringLiteral("stage/stage-template.html")));
+    page.replace(QStringLiteral("{{P5_VERSION}}"), m_assets->libVersion(QStringLiteral("p5")));
+    m_schemeHandler->setSketchFile(QStringLiteral("index.html"), page.toUtf8(), "text/html; charset=utf-8");
+    m_schemeHandler->setSketchFile(
+        QStringLiteral("sketch.js"),
+        m_settings.sketch.toUtf8(),
+        "application/javascript; charset=utf-8");
+
+    m_loadedSketch = m_settings.sketch;
+    m_stageState = StageState::LOADING;
+    m_sketchError.clear();
+    for (auto &port : m_ports)
+        port.outColumns.clear();
+
+    // the revision keeps the page from using a previous sketch it still has cached
+    m_sketchRevision++;
+    m_stage->view()->load(QUrl(QStringLiteral("sy-p5://sketch/index.html?rev=%1").arg(m_sketchRevision)));
+}
+
+void P5SketchModule::reloadSketch(Reload reload)
+{
+    if (!m_assets->isReady()) {
+        if (reload == Reload::BY_USER) {
+            logError(QStringLiteral("p5.js is not available yet, it has to be downloaded first."));
+            m_assets->requestDownloadInteractive(m_studio);
+        }
+        return;
+    }
+
+    if (state() == ModuleState::RUNNING && !m_liveEdited)
+        logInfo(
+            QStringLiteral("The sketch was changed during the run. From now on, its errors no longer stop the run."));
+
+    loadSketch();
+    m_liveEdited = true;
+    if (reload == Reload::BY_USER && !m_stage->isVisible())
+        m_stage->showOnScreen(m_settings.options.fullscreen, m_settings.options.fullscreenScreen);
+    Q_EMIT m_studioBridge->stateChanged();
+}
+
+void P5SketchModule::stopSketch()
+{
+    if (!m_stage)
+        return;
+    if (state() == ModuleState::RUNNING) {
+        logWarning(QStringLiteral("The sketch can not be stopped while a run is active."));
+        return;
+    }
+    m_stage->page()->runJavaScript(QStringLiteral("window.syntalos?._stop();"));
+    m_stageState = StageState::BLANK;
+    Q_EMIT m_studioBridge->stateChanged();
+}
+
+void P5SketchModule::showStage(bool fullscreen)
+{
+    ensureStage();
+    if (m_stageState == StageState::BLANK && m_assets->isReady())
+        loadSketch();
+    m_stage->showOnScreen(fullscreen, m_settings.options.fullscreenScreen);
+    if (!m_assets->isReady())
+        m_assets->requestDownloadInteractive(m_stage);
+}
+
+void P5SketchModule::showStudio()
+{
+    ensureStudio();
+    m_studio->show();
+    m_studio->raise();
+    m_studio->activateWindow();
+    if (!m_assets->isReady())
+        m_assets->requestDownloadInteractive(m_studio);
+}
+
+void P5SketchModule::appendConsole(const QString &level, const QString &text, int line, const QString &source)
+{
+    QString src = source;
+    src.remove(QStringLiteral("sy-p5://sketch/"));
+    const auto origin = line > 0 ? QStringLiteral(" (%1:%2)").arg(src).arg(line) : QString();
+
+    // the level is the one of the Studio console, so it is part of the message
+    const auto message = QStringLiteral("%1: %2%3").arg(level, text, origin).toStdString();
+    if (level == QLatin1String("error"))
+        SY_LOG_ERROR(logP5, "{}", message);
+    else if (level == QLatin1String("warning"))
+        SY_LOG_WARNING(logP5, "{}", message);
+    else
+        SY_LOG_INFO(logP5, "{}", message);
+
+    m_studioBridge->appendConsole(level, text, line, src);
+}
+
+void P5SketchModule::logInfo(const QString &text)
+{
+    appendConsole(QStringLiteral("info"), text);
+}
+
+void P5SketchModule::logWarning(const QString &text)
+{
+    appendConsole(QStringLiteral("warning"), text);
+}
+
+void P5SketchModule::logError(const QString &text)
+{
+    appendConsole(QStringLiteral("error"), text);
+}
+
+void P5SketchModule::raiseSketchError(const QString &message)
+{
+    // errors of a sketch that was edited during the run do not stop it,
+    // only the sketch the run was prepared with can fail the run
+    if (m_liveEdited)
+        return;
+    if (state() == ModuleState::READY || state() == ModuleState::RUNNING)
+        raiseError(message.toStdString());
+}
+
+void P5SketchModule::onSketchReady(const QSize &size, const QSize &pixelSize)
+{
+    // a sketch that reported an error in setup() already is not ready, even if p5 carries on
+    onCanvasResized(size, pixelSize);
+    if (m_stageState != StageState::LOADING)
+        return;
+    m_stageState = StageState::READY;
+
+    auto text = QStringLiteral("%1x%2").arg(size.width()).arg(size.height());
+    if (pixelSize != size)
+        text += QStringLiteral(", %1x%2 pixels on this screen").arg(pixelSize.width()).arg(pixelSize.height());
+    logInfo(QStringLiteral("sketch ready (%1)").arg(text));
+    Q_EMIT m_studioBridge->stateChanged();
+}
+
+void P5SketchModule::onSketchError(const QString &message, int line)
+{
+    if (m_stageState == StageState::LOADING)
+        m_stageState = StageState::FAILED;
+    if (m_sketchError.isEmpty())
+        m_sketchError = message;
+
+    appendConsole(QStringLiteral("error"), message, line, QStringLiteral("sketch.js"));
+    raiseSketchError(
+        line > 0 ? QStringLiteral("Sketch error in line %1: %2").arg(line).arg(message)
+                 : QStringLiteral("Sketch error: %1").arg(message));
+    Q_EMIT m_studioBridge->stateChanged();
+}
+
+void P5SketchModule::onCanvasResized(const QSize &size, const QSize &pixelSize)
+{
+    if (size.isEmpty() || pixelSize.isEmpty())
+        return;
+
+    // captured frames have the pixel size, which is bigger than the canvas on scaled screens
+    m_canvasPixelSize = pixelSize;
+    if (m_stage)
+        m_stage->setCanvasSize(size);
+    if (m_settings.options.canvasSize == size)
+        return;
+    m_settings.options.canvasSize = size;
+    Q_EMIT m_studioBridge->optionsChanged();
+}
+
+void P5SketchModule::onMediaPermissionRequested(QWebEnginePermission permission)
+{
+    using Type = QWebEnginePermission::PermissionType;
+    const auto type = permission.permissionType();
+    if (type != Type::MediaAudioCapture && type != Type::MediaVideoCapture && type != Type::MediaAudioVideoCapture) {
+        permission.deny();
+        return;
+    }
+
+    switch (m_settings.options.mediaAccess) {
+    case MediaAccess::ALLOWED:
+        permission.grant();
+        return;
+    case MediaAccess::DENIED:
+        permission.deny();
+        logWarning(QStringLiteral(
+            "The sketch asked for the camera or microphone, which is not allowed for it. "
+            "This can be changed in the options of the Studio."));
+        return;
+    case MediaAccess::ASK:
+        break;
+    }
+
+    auto *box = new QMessageBox(
+        QMessageBox::Question,
+        QStringLiteral("Camera and microphone"),
+        QStringLiteral(
+            "The sketch wants to use the camera or microphone of this computer.\n\n"
+            "Allow this? The answer is saved with the project and can be changed in the options of the Studio."),
+        QMessageBox::Yes | QMessageBox::No,
+        m_stage);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    connect(box, &QMessageBox::finished, this, [this, box, permission]() mutable {
+        const bool allowed = box->clickedButton() == box->button(QMessageBox::Yes);
+        auto options = m_settings.options;
+        options.mediaAccess = allowed ? MediaAccess::ALLOWED : MediaAccess::DENIED;
+        setOptions(options);
+
+        if (allowed)
+            permission.grant();
+        else
+            permission.deny();
+    });
+    box->open();
+}
+
+bool P5SketchModule::prepare()
+{
+    ensureStage();
+
+    if (!m_assets->isReady()) {
+        // where nobody is there to answer the question (an installation, a test), we may be allowed to just do it
+        if (qEnvironmentVariableIsSet("SY_P5SKETCH_AUTO_DOWNLOAD")) {
+            logInfo(QStringLiteral("Downloading p5.js and the editor without asking."));
+            m_assets->startDownload();
+        }
+        waitWhile(
+            [this] {
+                return m_assets->status() == AssetManager::Status::DOWNLOADING;
+            },
+            6000);
+        if (!m_assets->isReady()) {
+            raiseError("p5.js has not been downloaded yet. Open the settings of the module once to download it.");
+            return false;
+        }
+    }
+
+    const auto &o = m_settings.options;
+    if (o.captureEnabled && !outputPort(o.capturePort, BaseDataType::Frame)) {
+        raiseError("Canvas capture is enabled, but no Frame output port is selected for it in the Studio.");
+        return false;
+    }
+    if (m_studioBridge->portEditsPending())
+        logWarning(QStringLiteral("The changes in the ports panel were not applied, this run does not use them."));
+
+    // show the Stage as it will be during the run, the sketch may size its canvas to the window
+    if (!m_stage->isVisible() || m_stage->isFullScreen() != o.fullscreen)
+        m_stage->showOnScreen(o.fullscreen, o.fullscreenScreen);
+
+    // every run starts with a freshly loaded sketch
+    loadSketch();
+    waitWhile(
+        [this] {
+            return m_stageState == StageState::LOADING;
+        },
+        8000);
+    if (m_stageState != StageState::READY) {
+        if (m_stageState == StageState::FAILED)
+            raiseError(QStringLiteral("The sketch failed to load: %1").arg(m_sketchError).toStdString());
+        else
+            raiseError("The sketch did not become ready in time.");
+        return false;
+    }
+    m_liveEdited = false;
+
+    // announce our outputs, with the canvas size of the sketch we just loaded
+    m_runFrameSize = m_canvasPixelSize;
+    for (auto &port : m_ports) {
+        if (!port.out)
+            continue;
+        if (port.def.typeId == BaseDataType::Frame) {
+            port.out->setMetadataValue("size", MetaSize(m_runFrameSize.width(), m_runFrameSize.height()));
+            port.out->setMetadataValue("framerate", static_cast<double>(o.captureFps));
+        } else if (!port.outColumns.isEmpty()) {
+            MetaArray header;
+            for (const auto &column : port.outColumns)
+                header.push_back(column.toStdString());
+            port.out->setMetadataValue("table_header", header);
+        }
+        m_link->updateOutputPort(port.out);
+    }
+
+    for (auto &port : m_ports) {
+        port.columns.reset();
+        port.signalInfo.reset();
+        port.decimationWarned = false;
+        port.framesSent = 0;
+    }
+    m_captureSizeWarned = false;
+    m_frameSocket->clearPending();
+
+    Q_EMIT m_studioBridge->stateChanged();
+    setState(ModuleState::READY);
+    return true;
+}
+
+qint64 P5SketchModule::masterTimeUsec() const
+{
+    const auto t = timer();
+    return t ? t->timeSinceStartUsec().count() : 0;
+}
+
+void P5SketchModule::sendTimeAnchor()
+{
+    if (const auto t = timer())
+        m_stageBridge->setTimeAnchor(static_cast<double>(t->timeSinceStartUsec().count()));
+}
+
+void P5SketchModule::start()
+{
+    // the sketch may have failed since prepare() without Syntalos noticing
+    if (!m_liveEdited && !m_sketchError.isEmpty()) {
+        raiseError(QStringLiteral("The sketch failed before the run started: %1").arg(m_sketchError).toStdString());
+        return;
+    }
+
+    SyntalosLinkModule::start();
+    sendTimeAnchor();
+    m_anchorTimer.start();
+    m_stageBridge->setRunning(true);
+    Q_EMIT m_studioBridge->stateChanged();
+}
+
+void P5SketchModule::stop()
+{
+    m_anchorTimer.stop();
+    m_stageBridge->setRunning(false);
+    m_frameSocket->clearPending();
+    if (m_stage)
+        m_stage->page()->setVisible(m_stage->isVisible());
+
+    SyntalosLinkModule::stop();
+    Q_EMIT m_studioBridge->stateChanged();
+}
+
+void P5SketchModule::shutdown()
+{
+    if (m_quitRequested)
+        return;
+    m_quitRequested = true;
+
+    m_anchorTimer.stop();
+    if (m_stage)
+        m_stage->hide();
+    if (m_studio)
+        m_studio->hide();
+    QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+}
+
+void P5SketchModule::saveSettings(ByteVector &settings, const fs::path &baseDir)
+{
+    m_projectDir = QString::fromStdString(baseDir.string());
+    updateSketchFilesDir();
+    Q_EMIT m_studioBridge->optionsChanged();
+
+    const auto json = m_settings.toJson();
+    const auto bytes = std::as_bytes(std::span(json.constData(), static_cast<size_t>(json.size())));
+    settings.assign(bytes.begin(), bytes.end());
+}
+
+bool P5SketchModule::loadSettings(const ByteVector &settings, const fs::path &baseDir)
+{
+    m_projectDir = QString::fromStdString(baseDir.string());
+    if (settings.empty()) {
+        updateSketchFilesDir();
+        return true;
+    }
+
+    const auto loaded = SketchSettings::fromJson(
+        QByteArray::fromRawData(
+            reinterpret_cast<const char *>(settings.data()),
+            static_cast<qsizetype>(settings.size())));
+    if (!loaded) {
+        raiseError(QStringLiteral("Unable to load settings: %1").arg(loaded.error()).toStdString());
+        return false;
+    }
+
+    m_settings.sketch = loaded->sketch;
+    Q_EMIT m_studioBridge->sketchChanged();
+
+    // options first, so the ports registered below get the right frame rate limit
+    setOptions(loaded->options);
+    if (const auto res = applyPorts(loaded->ports); !res) {
+        raiseError(QStringLiteral("Unable to restore ports: %1").arg(res.error()).toStdString());
+        return false;
+    }
+
+    // a sketch that is already displayed is stale now
+    if (m_stageState != StageState::BLANK && m_loadedSketch != m_settings.sketch)
+        reloadSketch(Reload::AUTOMATIC);
+
+    return true;
+}
+
+static QStringList tableColumns(const InputPortInfo &iport)
+{
+    QStringList columns;
+    for (const auto &v : iport.metadataValueOr<MetaArray>("table_header", {}))
+        columns.append(QString::fromStdString(v.getOr<std::string>("")));
+    return columns;
+}
+
+void P5SketchModule::onInputData(const QString &portId, BaseDataType &data)
+{
+    auto *port = findPort(portId);
+    if (!port)
+        return;
+
+    if (data.typeId() == BaseDataType::Frame) {
+        m_frameSocket->pushFrame(static_cast<uint16_t>(port - m_ports.data()), static_cast<Frame &>(data));
+        return;
+    }
+
+    const auto converted = toSketchData(data);
+    if (!converted) {
+        logWarning(QStringLiteral("Received data on '%1' that sketches can not use.").arg(portId));
+        return;
+    }
+    if (converted->decimation > 1 && !port->decimationWarned) {
+        port->decimationWarned = true;
+        logWarning(
+            QStringLiteral("The signal blocks on '%1' are large, only one in %2 samples is passed to the sketch.")
+                .arg(portId)
+                .arg(converted->decimation));
+    }
+
+    // stamped with the master clock at arrival, just like events from the sketch
+    QVariantMap meta{
+        {QStringLiteral("timeUsec"), masterTimeUsec()}
+    };
+    if (data.typeId() == BaseDataType::TableRow) {
+        if (!port->columns)
+            port->columns = tableColumns(*port->in);
+        if (!port->columns->isEmpty())
+            meta.insert(QStringLiteral("columns"), *port->columns);
+    } else if (withSignalBlockType(data.typeId(), [](auto) {})) {
+        // the timestamps of a block are passed on as they are, this tells the sketch what they mean
+        if (!port->signalInfo)
+            port->signalInfo = QVariantMap{
+                {QStringLiteral("timeUnit"),
+                 QString::fromStdString(port->in->metadataValueOr<std::string>("time_unit",     "microseconds"))},
+                {QStringLiteral("sampleRate"), port->in->metadataValueOr<double>("sample_rate", 0)              },
+            };
+        meta.insert(*port->signalInfo);
+    }
+
+    Q_EMIT m_stageBridge->dataReceived(portId, converted->value, meta);
+}
+
+void P5SketchModule::warnAboutSketchOutput(const QString &message)
+{
+    // the sketch usually sends continuously, don't flood the console
+    if (m_lastOutputWarning.isValid() && m_lastOutputWarning.elapsed() < 5000)
+        return;
+    m_lastOutputWarning.restart();
+    logWarning(message);
+}
+
+void P5SketchModule::rejectSketchOutput(const QString &message)
+{
+    // data that can not be delivered is lost, so this is an error of the sketch
+    warnAboutSketchOutput(message);
+    raiseSketchError(message);
+}
+
+void P5SketchModule::sendFromSketch(const QString &portId, const QVariant &value, bool withTime)
+{
+    auto *port = findPort(portId);
+    if (!port || !port->out) {
+        rejectSketchOutput(QStringLiteral("syntalos.send(): '%1' is not an output port.").arg(portId));
+        return;
+    }
+    if (state() != ModuleState::RUNNING) {
+        warnAboutSketchOutput(QStringLiteral("syntalos.send(): data is only passed on while a run is active."));
+        return;
+    }
+
+    if (withTime && port->def.typeId != BaseDataType::TableRow) {
+        rejectSketchOutput(
+            QStringLiteral("syntalos.send() to '%1': only table rows can get the time added.").arg(portId));
+        return;
+    }
+
+    const auto submit = [&](const BaseDataType &data) {
+        m_link->submitOutput(port->out, data);
+    };
+    std::expected<void, QString> sent;
+    switch (port->def.typeId) {
+    case BaseDataType::TableRow:
+        sent = tableRowFromSketch(value).transform([&](TableRow row) {
+            // the master clock at arrival, the clock of the page is only an estimate
+            if (withTime)
+                row.data.insert(row.data.begin(), std::to_string(masterTimeUsec()));
+            submit(row);
+        });
+        break;
+    case BaseDataType::LineCommand:
+        sent = lineCommandFromSketch(value).transform(submit);
+        break;
+    case BaseDataType::ControlCommand:
+        sent = controlCommandFromSketch(value).transform(submit);
+        break;
+    default:
+        sent = std::unexpected(QStringLiteral("images are sent with syntalos.sendCanvas()"));
+        break;
+    }
+    if (!sent)
+        rejectSketchOutput(QStringLiteral("syntalos.send() to '%1': %2.").arg(portId, sent.error()));
+}
+
+void P5SketchModule::setColumnsFromSketch(const QString &portId, const QStringList &columns)
+{
+    auto *port = outputPort(portId, BaseDataType::TableRow);
+    if (!port) {
+        rejectSketchOutput(QStringLiteral("syntalos.setColumns(): '%1' is not a TableRow output port.").arg(portId));
+        return;
+    }
+
+    // announced when the next run is prepared, which loads the sketch first
+    port->outColumns = columns;
+}
+
+void P5SketchModule::onFrameFromSketch(uint16_t portIndex, const cv::Mat &bgr)
+{
+    if (state() != ModuleState::RUNNING || portIndex >= m_ports.size())
+        return;
+    auto &port = m_ports[portIndex];
+    if (!port.out || port.def.typeId != BaseDataType::Frame)
+        return;
+
+    if (QSize(bgr.cols, bgr.rows) != m_runFrameSize) {
+        if (!m_captureSizeWarned) {
+            m_captureSizeWarned = true;
+            logWarning(QStringLiteral(
+                           "The canvas is %1x%2 now, but this run records it as %3x%4. No frames are "
+                           "recorded until the canvas has that size again.")
+                           .arg(bgr.cols)
+                           .arg(bgr.rows)
+                           .arg(m_runFrameSize.width())
+                           .arg(m_runFrameSize.height()));
+        }
+        return;
+    }
+
+    const auto t = timer();
+    m_link->submitOutput(port.out, Frame(bgr, port.framesSent++, t ? t->timeSinceStartUsec() : microseconds_t(0)));
+}

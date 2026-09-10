@@ -1,0 +1,371 @@
+/*
+ * Connects a p5.js sketch to Syntalos. Loaded before the sketch, it provides the
+ * global `syntalos` object that is described in the module documentation.
+ */
+(function () {
+  'use strict';
+
+  // frame message header, see framesocket-proto.h
+  const HEADER_SIZE = 36;
+  const MAGIC = 0x35503553;
+  const MSG_TO_PAGE = 1;
+  const MSG_FROM_PAGE = 2;
+
+  let bridge = null;        // the worker's StageBridge, once the channel is up
+  let socket = null;        // carries the pixels
+  let sketch = null;        // the p5 instance
+  let ports = [];
+  let options = {};
+  let running = false;
+  let failed = false;       // the sketch has reported an error
+  let clockAnchor = null;   // { masterUsec, localMsec }: what the master clock showed at a local time
+
+  const dataHandlers = new Map();   // port ID -> [function]
+  const frameHandlers = new Map();
+  const startHandlers = [];
+  const stopHandlers = [];
+  const arrivedFrames = new Map();  // port ID -> { pixels, meta }, waiting for the next animation frame
+  const latestFrames = new Map();   // port ID -> { image, meta }
+
+  let nextCaptureMsec = 0;
+  let captureCanvas = null;
+  let reportedCanvasSize = '';
+
+  // ---- errors and console -------------------------------------------------
+
+  // line of the sketch a call stack leads to, or 0
+  function sketchLine(stack) {
+    const match = /sketch\.js[^:]*:(\d+)/.exec(stack ?? '');
+    return match ? Number(match[1]) : 0;
+  }
+
+  function reportError(error, line = 0) {
+    failed = true;
+    bridge?.sketchError(error?.message ?? String(error), line || sketchLine(error?.stack));
+  }
+
+  // Both listeners keep the browser from printing the error as well, we have reported it already.
+  window.addEventListener('error', (ev) => {
+    // a syntax error has no call stack, the event is the only place that knows its line
+    reportError(ev.error ?? ev.message, ev.filename?.includes('sketch.js') ? ev.lineno : 0);
+    ev.preventDefault();
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    reportError(ev.reason);
+    ev.preventDefault();
+  });
+
+  // Report a wrong use of the syntalos API. The Error is created here, so its call
+  // stack has the line of the sketch that called us.
+  function usageError(message) {
+    reportError(new Error(message));
+  }
+
+  // The Studio console shows text, so objects are printed as JSON and not as "[object Object]".
+  function formatValue(value) {
+    if (typeof value !== 'object' || value === null || value instanceof Error) return String(value);
+    if (!Array.isArray(value) && value.toString !== Object.prototype.toString) return String(value);
+    try { return JSON.stringify(value); } catch { return String(value); }
+  }
+
+  // Forward console output to the Studio, with the line of the sketch that printed it.
+  // p5's print() ends up here as well.
+  const CONSOLE_LEVELS = { log: 'info', info: 'info', debug: 'info', warn: 'warning', error: 'error' };
+  for (const [method, level] of Object.entries(CONSOLE_LEVELS)) {
+    const original = console[method].bind(console);
+    console[method] = (...args) => {
+      if (bridge) bridge.log(level, args.map(formatValue).join(' '), sketchLine(new Error().stack));
+      else original(...args);
+    };
+  }
+
+  function callHandlers(handlers, ...args) {
+    for (const handler of handlers ?? []) {
+      try { handler(...args); } catch (e) { reportError(e); }
+    }
+  }
+
+  // ---- master clock -------------------------------------------------------
+
+  // Time since the run started in microseconds like all times of Syntalos, or -1 outside
+  // of a run. This is estimated from a master clock reading that is refreshed once a
+  // second, so it is only good to about a millisecond.
+  function timeUsec() {
+    if (!running || !clockAnchor) return -1;
+    return Math.round(clockAnchor.masterUsec + (performance.now() - clockAnchor.localMsec) * 1000);
+  }
+
+  function setClockAnchor(anchor) {
+    if (typeof anchor?.masterUsec !== 'number') return;
+    // the reading is a bit old when it arrives, sentMsec (wall clock) tells us by how much
+    const ageMsec = Math.min(Math.max(Date.now() - anchor.sentMsec, 0), 1000);
+    clockAnchor = { masterUsec: anchor.masterUsec, localMsec: performance.now() - ageMsec };
+  }
+
+  // ---- ports --------------------------------------------------------------
+
+  function findPort(id, direction, isFrame) {
+    return ports.find((p) => p.id === id && p.direction === direction && (p.type === 'Frame') === isFrame);
+  }
+
+  function addHandler(handlers, what, portId, isFrame, handler) {
+    if (typeof handler !== 'function') {
+      usageError(`syntalos.${what}(): the second argument has to be a function.`);
+    } else if (!findPort(portId, 'in', isFrame)) {
+      const kind = isFrame ? 'a Frame input port' : 'an input port for data';
+      usageError(`syntalos.${what}(): '${portId}' is not ${kind}. Ports are set up in the Studio.`);
+    } else {
+      if (!handlers.has(portId)) handlers.set(portId, []);
+      handlers.get(portId).push(handler);
+    }
+  }
+
+  // ---- frames -------------------------------------------------------------
+
+  function connectSocket(url) {
+    if (!url) return;
+    socket = new WebSocket(url);
+    socket.binaryType = 'arraybuffer';
+    socket.onmessage = (ev) => onFrameMessage(ev.data);
+    socket.onerror = () => console.error('The connection for images could not be established.');
+  }
+
+  function onFrameMessage(buffer) {
+    if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < HEADER_SIZE) return;
+    const header = new DataView(buffer);
+    if (header.getUint32(0, true) !== MAGIC || header.getUint16(4, true) !== MSG_TO_PAGE) return;
+    const port = ports[header.getUint16(6, true)];
+    const width = header.getUint32(24, true);
+    const height = header.getUint32(28, true);
+    if (!port || buffer.byteLength !== HEADER_SIZE + width * height * 4) return;
+
+    // only the latest frame of a port is of interest, it is handed out with the next animation frame
+    if (arrivedFrames.size === 0) requestAnimationFrame(deliverFrames);
+    arrivedFrames.set(port.id, {
+      pixels: new ImageData(new Uint8ClampedArray(buffer, HEADER_SIZE), width, height),
+      meta: {
+        index: Number(header.getBigUint64(8, true)),
+        timeUsec: Number(header.getBigInt64(16, true)),
+        width,
+        height,
+      },
+    });
+  }
+
+  function deliverFrames() {
+    for (const [portId, { pixels, meta }] of arrivedFrames) {
+      // keep drawing into the same p5.Image as long as the size stays the same
+      let image = latestFrames.get(portId)?.image;
+      if (image?.width !== pixels.width || image?.height !== pixels.height)
+        image = sketch.createImage(pixels.width, pixels.height);
+      image.drawingContext.putImageData(pixels, 0, 0);
+      image.setModified(true);
+
+      latestFrames.set(portId, { image, meta });
+      callHandlers(frameHandlers.get(portId), image, meta);
+    }
+    arrivedFrames.clear();
+  }
+
+  // canvas element of what the sketch wants to send, the main canvas by default
+  function canvasOf(source) {
+    if (!source) return sketch?.canvas;
+    if (source instanceof HTMLCanvasElement) return source;
+    return source.canvas ?? source.elt; // p5.Graphics, p5.Image or p5.Element
+  }
+
+  function sendCanvas(portId, source) {
+    const portIndex = ports.findIndex((p) => p.id === portId && p.direction === 'out' && p.type === 'Frame');
+    if (portIndex < 0) {
+      usageError(`syntalos.sendCanvas(): '${portId}' is not a Frame output port.`);
+      return false;
+    }
+    // if the worker has not taken the previous frame yet, this one is skipped
+    if (socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount > 0) return false;
+
+    const canvas = canvasOf(source);
+    const width = canvas?.width;
+    const height = canvas?.height;
+    if (!width || !height) return false;
+
+    // Draw on a black 2D canvas first: video has no transparency, and black is what the
+    // Stage shows. This also lets us read the pixels of a WebGL canvas.
+    captureCanvas ??= document.createElement('canvas');
+    if (captureCanvas.width !== width || captureCanvas.height !== height) {
+      captureCanvas.width = width;
+      captureCanvas.height = height;
+    }
+    const ctx = captureCanvas.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(canvas, 0, 0);
+    const pixels = ctx.getImageData(0, 0, width, height).data;
+
+    // the module worker numbers and timestamps the frame when it arrives
+    const message = new Uint8Array(HEADER_SIZE + pixels.byteLength);
+    const header = new DataView(message.buffer);
+    header.setUint32(0, MAGIC, true);
+    header.setUint16(4, MSG_FROM_PAGE, true);
+    header.setUint16(6, portIndex, true);
+    header.setUint32(24, width, true);
+    header.setUint32(28, height, true);
+    header.setUint32(32, 4, true);
+    message.set(pixels, HEADER_SIZE);
+    socket.send(message);
+    return true;
+  }
+
+  function captureIfDue() {
+    if (!options.capture_enabled || !running) return;
+
+    // The canvas is drawn at the rate of the screen, which is rarely a multiple of the capture
+    // rate. Counting on from the time a frame was due keeps the rate right on average.
+    const now = performance.now();
+    if (now < nextCaptureMsec) return;
+    const intervalMsec = 1000 / options.capture_fps;
+    nextCaptureMsec = Math.max(nextCaptureMsec + intervalMsec, now - intervalMsec);
+    sendCanvas(options.capture_port);
+  }
+
+  // ---- data ---------------------------------------------------------------
+
+  // with {time: true}, a table row gets the time of the master clock as its first cell
+  function send(portId, value, { time = false } = {}) {
+    if (ports.some((p) => p.id === portId && p.direction === 'out')) bridge?.send(portId, value, time);
+    else usageError(`syntalos.send(): '${portId}' is not an output port. Ports are set up in the Studio.`);
+  }
+
+  // short for a table row with the time, a name and whatever else is given
+  function event(portId, name, ...values) {
+    if (findPort(portId, 'out', false)) send(portId, [name, ...values], { time: true });
+    else usageError(`syntalos.event(): '${portId}' is not an output port for table rows. `
+      + "The port comes first, like syntalos.event('events', 'lick', 3).");
+  }
+
+  // the column names of a table output, for whatever receives or records its rows
+  function setColumns(portId, names) {
+    if (!Array.isArray(names)) usageError('syntalos.setColumns(): the column names have to be an array.');
+    else if (findPort(portId, 'out', false)) bridge?.setColumns(portId, names.map(String));
+    else usageError(`syntalos.setColumns(): '${portId}' is not an output port for table rows.`);
+  }
+
+  // ---- stage --------------------------------------------------------------
+
+  // With "scale to fit", the canvas fills the window, keeping its aspect ratio. Only the
+  // CSS size changes, the sketch and the recording keep the full resolution.
+  function fitCanvas() {
+    const canvas = sketch?.canvas;
+    if (!canvas) return;
+    if (options.scale_to_fit) {
+      const scale = Math.min(window.innerWidth / sketch.width, window.innerHeight / sketch.height);
+      canvas.style.width = `${sketch.width * scale}px`;
+      canvas.style.height = `${sketch.height * scale}px`;
+    } else {
+      canvas.style.width = `${sketch.width}px`;
+      canvas.style.height = `${sketch.height}px`;
+    }
+  }
+  window.addEventListener('resize', fitCanvas);
+
+  // canvas size in units of the sketch and in device pixels, which differ on HiDPI screens
+  function canvasSize() {
+    return sketch?.canvas ? [sketch.width, sketch.height, sketch.canvas.width, sketch.canvas.height] : [0, 0, 0, 0];
+  }
+
+  function onSetupDone() {
+    reportedCanvasSize = canvasSize().join('x');
+    fitCanvas();
+    bridge?.sketchReady(...canvasSize());
+    // a sketch that is loaded during a run would never see it start otherwise
+    if (running) callHandlers(startHandlers);
+  }
+
+  function onDrawDone() {
+    if (canvasSize().join('x') !== reportedCanvasSize) {
+      reportedCanvasSize = canvasSize().join('x');
+      fitCanvas();
+      bridge?.canvasResized(...canvasSize());
+    }
+    captureIfDue();
+  }
+
+  function startSketch() {
+    if (!window.p5) {
+      reportError('p5.js could not be loaded.');
+      return;
+    }
+    p5.registerAddon((p5, fn, lifecycles) => {
+      lifecycles.postsetup = onSetupDone;
+      lifecycles.postdraw = onDrawDone;
+    });
+
+    const script = document.createElement('script');
+    script.src = 'sketch.js' + location.search;
+    script.onload = () => {
+      if (failed) return; // e.g. a syntax error, which has been reported already
+      if (typeof window.setup !== 'function' && typeof window.draw !== 'function') {
+        reportError('The sketch has neither a setup() nor a draw() function.');
+        return;
+      }
+      sketch = new p5();
+    };
+    script.onerror = () => reportError('The sketch could not be loaded.');
+    document.head.appendChild(script);
+  }
+
+  function stopSketch() {
+    sketch?.remove();
+    sketch = null;
+    document.body.replaceChildren();
+  }
+
+  // ---- public API ---------------------------------------------------------
+
+  Object.defineProperty(window, 'syntalos', {
+    value: {
+      get ports() { return ports.slice(); },
+      get isRunning() { return running; },
+      time: timeUsec,
+      onData(portId, handler) { addHandler(dataHandlers, 'onData', portId, false, handler); },
+      onFrame(portId, handler) { addHandler(frameHandlers, 'onFrame', portId, true, handler); },
+      frame(portId) { return latestFrames.get(portId)?.image ?? null; },
+      frameMeta(portId) { return latestFrames.get(portId)?.meta ?? null; },
+      onStart(handler) { startHandlers.push(handler); },
+      onStop(handler) { stopHandlers.push(handler); },
+      send,
+      event,
+      setColumns,
+      sendCanvas,
+      log(...args) { bridge?.log('info', args.map(formatValue).join(' '), sketchLine(new Error().stack)); },
+      _stop: stopSketch,
+    },
+  });
+
+  // ---- startup ------------------------------------------------------------
+
+  window.addEventListener('DOMContentLoaded', () => {
+    new QWebChannel(qt.webChannelTransport, (channel) => {
+      bridge = channel.objects.syntalos;
+      ports = bridge.ports;
+      options = bridge.options;
+      running = bridge.running;
+      setClockAnchor(bridge.timeAnchor);
+
+      bridge.portsChanged.connect(() => { ports = bridge.ports; });
+      bridge.optionsChanged.connect(() => {
+        options = bridge.options;
+        fitCanvas();
+      });
+      bridge.timeAnchorChanged.connect(setClockAnchor);
+      bridge.runningChanged.connect((nowRunning) => {
+        running = nowRunning;
+        nextCaptureMsec = 0;
+        callHandlers(running ? startHandlers : stopHandlers);
+      });
+      bridge.dataReceived.connect((portId, value, meta) => callHandlers(dataHandlers.get(portId), value, meta));
+
+      connectSocket(bridge.frameSocketUrl);
+      startSketch();
+    });
+  });
+})();

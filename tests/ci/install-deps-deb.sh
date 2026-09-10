@@ -65,6 +65,9 @@ eatmydata apt-get install -yq --no-install-recommends \
     qt6-base-dev \
     qt6-serialport-dev \
     qt6-multimedia-dev \
+    qt6-webchannel-dev \
+    qt6-webengine-dev \
+    qt6-websockets-dev \
     udev \
     uuid-dev \
     wayland-protocols \

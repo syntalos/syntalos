@@ -1,0 +1,23 @@
+[test]
+name = "p5.js Sketch Smoke Test"
+project_file = "projects/p5sketch-smoketest.syct"
+run_duration_sec = 8
+expected_exit_code = 0
+expected_stdout_contains = [
+    "Module start order: Devel: DataSource ⇢ p5.js Sketch ⇢ Events Table ⇢ Video Recorder",
+    "p5sketch: info: sketch ready (",
+]
+expected_stdout_not_contains = [
+    "p5sketch: error:",
+]
+
+[[test.expected_datasets]]
+name = "p5-events"
+csv = { expected_headers = ['Time [µs]', 'Event', 'Value'], min_rows = 4 }
+
+[[test.expected_datasets]]
+name = "videos/p5-canvas"
+media_type = "video/x-matroska"
+# the canvas is 320x240, it is recorded bigger on screens with a scale factor
+video = { min_frames = 40, min_width = 320, min_height = 240 }
+tsync = { min_entries = 40, monotonic_column = "master-time" }

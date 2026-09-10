@@ -1,0 +1,208 @@
+/*
+ * Copyright (C) 2026 Matthias Klumpp <matthias@tenstral.net>
+ *
+ * Licensed under the GNU Lesser General Public License Version 3
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License as published by
+ * the Free Software Foundation, either version 3 of the license, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#pragma once
+
+#include <QElapsedTimer>
+#include <QObject>
+#include <QTimer>
+#include <QWebEnginePermission>
+#include <expected>
+#include <functional>
+#include <opencv2/core.hpp>
+#include <syntalos-mlink>
+
+#include "sketchsettings.h"
+
+class QSocketNotifier;
+class QWebChannel;
+class QWebEngineProfile;
+
+namespace Syntalos::P5
+{
+
+class AssetManager;
+class FrameSocketServer;
+class StageBridge;
+class StageWindow;
+class StudioBridge;
+class SyP5SchemeHandler;
+class WebWindow;
+
+/**
+ * @brief The p5.js Sketch module worker.
+ *
+ * Drives the Syntalos link and owns the user-defined ports and two windows: the Studio
+ * (editor, ports, options and console) and the Stage, which runs the sketch.
+ * Both pages talk to us through their bridge objects over QWebChannel (StudioBridge and
+ * StageBridge). Video frames take the FrameSocketServer WebSocket instead, in both directions.
+ * SyP5SchemeHandler serves the pages, the libraries the AssetManager downloads and the
+ * files of the sketch. Everything runs on the Qt main thread.
+ */
+class P5SketchModule : public QObject, public SyntalosLinkModule
+{
+    Q_OBJECT
+public:
+    P5SketchModule(SyntalosLink *slink, const QString &moduleDir, QObject *parent = nullptr);
+    ~P5SketchModule() override;
+
+    bool prepare() override;
+    void start() override;
+    void stop() override;
+    void shutdown() override;
+    void saveSettings(ByteVector &settings, const fs::path &baseDir) override;
+    bool loadSettings(const ByteVector &settings, const fs::path &baseDir) override;
+
+    const SketchSettings &settings() const;
+    AssetManager *assets() const;
+    FrameSocketServer *frameSocket() const;
+    StageWindow *stage() const; /// null until the Stage is needed for the first time
+
+    void setSketch(const QString &source);
+    void setOptions(const SketchOptions &options);
+
+    /**
+     * @brief Replace the ports of the module. Ports that stay keep their connections.
+     */
+    std::expected<void, QString> applyPorts(const QList<PortDef> &ports);
+    bool portsEditable() const;
+
+    enum class Reload {
+        BY_USER,   /// the user asked for it: the Stage is shown, missing web components are offered for download
+        AUTOMATIC, /// the sketch was edited: nothing pops up
+    };
+
+    /**
+     * @brief Load the current sketch into the Stage.
+     */
+    void reloadSketch(Reload reload);
+    void stopSketch();
+    void showStage(bool fullscreen);
+    void showStudio();
+
+    /**
+     * @brief Directory for the files of the sketch, empty as long as the project was never saved.
+     */
+    QString sketchFilesPath() const;
+    void openSketchFiles();
+
+    // what the sketch tells us
+    void sendFromSketch(const QString &portId, const QVariant &value, bool withTime);
+    void setColumnsFromSketch(const QString &portId, const QStringList &columns);
+    void onSketchReady(const QSize &size, const QSize &pixelSize);
+    void onSketchError(const QString &message, int line);
+    void onCanvasResized(const QSize &size, const QSize &pixelSize);
+
+    /**
+     * @brief Add a line to the Studio console and the log.
+     */
+    void appendConsole(const QString &level, const QString &text, int line = 0, const QString &source = {});
+
+private:
+    struct Port {
+        PortDef def;
+        std::shared_ptr<InputPortInfo> in;
+        std::shared_ptr<OutputPortInfo> out;
+
+        // looked up when the first item of a run arrives
+        std::optional<QStringList> columns;    /// column names of incoming rows
+        std::optional<QVariantMap> signalInfo; /// time unit and sample rate of incoming signal blocks
+
+        QStringList outColumns; /// column names the sketch gave for the rows it sends
+
+        bool decimationWarned{false};
+
+        uint64_t framesSent{0};
+    };
+
+    enum class StageState {
+        BLANK,   /// no sketch loaded
+        LOADING, /// page (re)loading
+        READY,   /// sketch initialized (setup() done)
+        FAILED,  /// sketch failed to load
+    };
+
+    void processLinkEvents();
+
+    /**
+     * @brief Run the event loop until @p condition is false or the timeout expired.
+     *
+     * For use in link callbacks, which can not return before something happened in the event loop.
+     */
+    void waitWhile(const std::function<bool()> &condition, int timeoutMsec);
+
+    void logInfo(const QString &text);
+    void logWarning(const QString &text);
+    void logError(const QString &text);
+
+    void ensureWebProfile();
+    void ensureStudio();
+    void ensureStage();
+    void updateWindowTitles();
+    void updateSketchFilesDir();
+    void loadSketch();
+    void raiseSketchError(const QString &message);
+    void rejectSketchOutput(const QString &message);
+    void warnAboutSketchOutput(const QString &message);
+    void onMediaPermissionRequested(QWebEnginePermission permission);
+
+    std::expected<Port, QString> registerPort(const PortDef &def);
+    Port *findPort(const QString &id);
+    Port *outputPort(const QString &id, BaseDataType::TypeId typeId);
+    void onInputData(const QString &portId, BaseDataType &data);
+    void onFrameFromSketch(uint16_t portIndex, const cv::Mat &bgr);
+    qint64 masterTimeUsec() const;
+    void sendTimeAnchor();
+
+    SyntalosLink *m_link;
+    QString m_moduleDir;
+    QString m_projectDir;
+    SketchSettings m_settings;
+    /// same order as m_settings.ports, the position is the port's address on the frame socket
+    std::vector<Port> m_ports;
+
+    AssetManager *m_assets;
+    FrameSocketServer *m_frameSocket;
+    StageBridge *m_stageBridge;
+    StudioBridge *m_studioBridge;
+
+    QWebEngineProfile *m_profile{nullptr};
+    SyP5SchemeHandler *m_schemeHandler{nullptr};
+    WebWindow *m_studio{nullptr};
+    StageWindow *m_stage{nullptr};
+
+    StageState m_stageState{StageState::BLANK};
+    QString m_sketchError; /// first error of the sketch since it was loaded
+    QString m_loadedSketch;
+    int m_sketchRevision{0};
+    bool m_liveEdited{false}; /// the sketch was loaded again since the run was prepared
+
+    QSocketNotifier *m_linkNotifier;
+    QTimer m_linkTimer;
+    QTimer m_anchorTimer;
+    bool m_inLinkEvents{false};
+    bool m_quitRequested{false};
+
+    QSize m_canvasPixelSize;
+    QSize m_runFrameSize;
+    QElapsedTimer m_lastOutputWarning;
+    bool m_captureSizeWarned{false};
+};
+
+} // namespace Syntalos::P5

@@ -1,0 +1,11 @@
+[syntalos_module]
+type = "executable"
+
+name = "p5.js Sketch"
+description = "Write interactive p5.js sketches that draw, animate and react to incoming data."
+icon = "p5sketch.svg"
+
+binary = "p5sketch"
+
+categories = ['scripting', 'display']
+features = ['show-settings', 'show-display']
