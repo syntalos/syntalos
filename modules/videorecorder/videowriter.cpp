@@ -24,10 +24,12 @@
 #include <atomic>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <queue>
 #include <string.h>
+#include <string_view>
 #include <systemd/sd-device.h>
 #include <thread>
 #include <opencv2/opencv.hpp>
@@ -41,6 +43,8 @@ extern "C" {
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
 }
+
+extern "C" const char *svt_av1_get_version() __attribute__((weak));
 
 #include "datactl/tsyncfile.h"
 #include "codecinfo.h"
@@ -124,6 +128,49 @@ VideoContainer stringToVideoContainer(const std::string &str)
         return VideoContainer::AVI;
 
     return VideoContainer::Unknown;
+}
+
+/** Return whether SVT-AV1 interprets lp as a parallelism level rather than a processor count. */
+static bool vw_svtav1_uses_parallelism_levels(const char *version)
+{
+    if (version == nullptr)
+        return false;
+
+    while (*version != '\0') {
+        if (*version >= '0' && *version <= '9') {
+            int major = 0;
+            int minor = 0;
+            if (std::sscanf(version, "%d.%d", &major, &minor) == 2)
+                return major > 2 || (major == 2 && minor >= 3);
+        }
+        ++version;
+    }
+    return false;
+}
+
+static int vw_svtav1_parallelism_level(int threadBudget)
+{
+    if (threadBudget <= 0)
+        return 0;
+    if (threadBudget <= 2)
+        return threadBudget;
+    if (threadBudget <= 5)
+        return 3;
+    if (threadBudget <= 11)
+        return 4;
+    if (threadBudget <= 23)
+        return 5;
+    return 6;
+}
+
+static void vw_append_svtav1_parameter(AVDictionary **codecopts, std::string_view parameter)
+{
+    const auto *entry = av_dict_get(*codecopts, "svtav1-params", nullptr, 0);
+    std::string parameters = entry == nullptr ? "" : entry->value;
+    if (!parameters.empty())
+        parameters.push_back(':');
+    parameters.append(parameter);
+    av_dict_set(codecopts, "svtav1-params", parameters.c_str(), 0);
 }
 
 /**
@@ -780,7 +827,12 @@ void VideoWriter::initializeInternal()
     // details.
     d->vstrm->time_base = d->cctx->time_base;
 
-    if (d->codecProps.threadCount() > 0)
+    const bool isSvtAv1 = strcmp(vcodec->name, "libsvtav1") == 0;
+    const char *svtAv1RuntimeVersion =
+        isSvtAv1 && svt_av1_get_version != nullptr ? svt_av1_get_version() : nullptr;
+    const bool useSvtAv1ParallelismLevels =
+        isSvtAv1 && vw_svtav1_uses_parallelism_levels(svtAv1RuntimeVersion);
+    if (d->codecProps.threadCount() > 0 && !useSvtAv1ParallelismLevels)
         d->cctx->thread_count = d->codecProps.threadCount() > 16 ? 16 : d->codecProps.threadCount();
 
     if (d->codecProps.codec() == VideoCodec::Raw) {
@@ -881,7 +933,7 @@ void VideoWriter::initializeInternal()
             // SVT-AV1 has no "lossless" AVOption, and its lowest CRF value is *not* lossless.
             // Truly lossless coding has to be requested through the encoder's own parameter
             // list and requires SVT-AV1 >= 3.0
-            av_dict_set(&codecopts, "svtav1-params", "lossless=1", 0);
+            vw_append_svtav1_parameter(&codecopts, "lossless=1");
             wantSvtAv1Lossless = true;
             break;
         case VideoCodec::VP9:
@@ -906,6 +958,11 @@ void VideoWriter::initializeInternal()
 
         if (d->codecProps.codec() == VideoCodec::HEVC)
             d->cctx->gop_size = 32;
+    }
+
+    if (useSvtAv1ParallelismLevels && d->codecProps.threadCount() > 0) {
+        const auto parameter = std::format("lp={}", vw_svtav1_parallelism_level(d->codecProps.threadCount()));
+        vw_append_svtav1_parameter(&codecopts, parameter);
     }
 
     // the speed preset is empty if the encoder has none, which includes all VA-API encoders
