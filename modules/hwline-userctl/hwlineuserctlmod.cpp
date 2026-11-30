@@ -21,6 +21,7 @@
 
 #include "hwlinectldialog.h"
 #include <QTimer>
+#include <map>
 
 SYNTALOS_MODULE(HWLineUserCtlModule)
 
@@ -81,10 +82,16 @@ public:
 
     void readHWLineEvents()
     {
-        const auto maybeData = m_fmInSub->peekNext();
-        if (!maybeData.has_value())
-            return;
-        m_ctlDialog->pinValueChanged(maybeData.value());
+        // take everything that arrived since the last tick, but only show the latest value of each line
+        std::map<uint16_t, uint32_t> latest;
+        while (const auto maybeData = m_fmInSub->peekNext())
+            latest.insert_or_assign(maybeData->lineId, maybeData->value);
+        for (const auto &[lineId, value] : latest) {
+            LineReading reading;
+            reading.lineId = lineId;
+            reading.value = value;
+            m_ctlDialog->pinValueChanged(reading);
+        }
     }
 
     void serializeSettings(const QString &, QVariantHash &settings, QByteArray &) override
