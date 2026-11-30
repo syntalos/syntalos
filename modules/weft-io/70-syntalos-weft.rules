@@ -1,5 +1,3 @@
-# Syntalos Weft I/O boards (Raspberry Pi Pico running the Weft firmware).
-# The Pico SDK's generic CDC product ID is shared with other Pico-based devices,
-# so keep ModemManager from probing any of them.
-SUBSYSTEM=="tty", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000a", ENV{ID_MM_DEVICE_IGNORE}="1"
-SUBSYSTEM=="tty", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="0009", ENV{ID_MM_DEVICE_IGNORE}="1"
+# Syntalos Weft I/O boards (Raspberry Pi Pico based).
+# Keep ModemManager from probing the board, and give the local user access to it without the dialout group.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000a", ATTRS{product}=="Syntalos Weft", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"

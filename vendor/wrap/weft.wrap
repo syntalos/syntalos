@@ -1,0 +1,8 @@
+[wrap-git]
+directory = weft
+url = https://github.com/syntalos/weft.git
+revision = main
+depth = 1
+
+[provide]
+dependency_names = weft

@@ -19,37 +19,64 @@
 
 #include "weftiomodule.h"
 
-#include <QThread>
+#include <QTimer>
+
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstring>
+#include <expected>
+#include <limits>
 #include <poll.h>
 #include <sys/eventfd.h>
-#include <sys/timerfd.h>
+#include <thread>
 #include <unistd.h>
+#include <weft/weft.h>
 
-#include "weft_adc.h"
-#include "weftclocksync.h"
-#include "weftdevice.h"
 #include "weftsettingsdialog.h"
 
 SYNTALOS_MODULE(WeftIOModule)
 
 using namespace Syntalos;
+using namespace std::chrono_literals;
 
 namespace
 {
 
-/// ping spacing while the clock synchronizer is calibrating
-constexpr int CALIBRATION_PING_INTERVAL_MS = 2;
-/// give up on the fast calibration burst after this long
-constexpr int64_t CALIBRATION_MAX_US = 4 * 1000 * 1000;
+/// pings per refresh of the clock estimate right after the run started
+constexpr unsigned START_CLOCK_REFRESH_PINGS = 8;
+
+/// ping faster during the first seconds of a run, until the clock drift can be fitted
+constexpr auto STARTUP_PING_INTERVAL = 10ms;
+constexpr int64_t STARTUP_PING_PHASE_US = 3 * 1000 * 1000;
+
+/// how often to try opening a port that another program (e.g. ModemManager) holds right now
+constexpr int OPEN_ATTEMPTS = 10;
+constexpr auto OPEN_RETRY_DELAY = 200ms;
+
+/// how far the board's analog sampling rate may be off the requested one, which the stream metadata names
+/// (the board rounds rates a little, by at most about 6e-5 near its highest rate)
+constexpr double MAX_ADC_RATE_DEVIATION = 1e-4;
+
 /// default pulse length if a LineCommand does not specify one
 constexpr int64_t DEFAULT_PULSE_US = 50 * 1000;
-constexpr int64_t MAX_PULSE_US = 60ll * 1000 * 1000;
+
 /// LineCommands processed per notification before yielding to the device
 constexpr int MAX_COMMANDS_PER_WAKE = 64;
+
+/// command failures that are logged one by one, the ones after that are only counted
+constexpr uint64_t MAX_LOGGED_FAILURES = 10;
+
+/// how often the status shows the progress of the run and new problems are logged
+constexpr int64_t STATUS_INTERVAL_US = 2 * 1000 * 1000;
+
+/// longest wait for the board, so the status updates even if nothing arrives
+constexpr int64_t MAX_POLL_WAIT_US = 250 * 1000;
+
+/// the worker tracks pins in 64-bit masks, like the board's reserved pins
+constexpr unsigned MAX_PINS = 64;
 
 /// microseconds since the (arbitrary) epoch of the master clock
 inline int64_t absUsNow()
@@ -62,19 +89,66 @@ inline int64_t absUs(const symaster_timepoint &tp)
     return std::chrono::duration_cast<std::chrono::microseconds>(tp.time_since_epoch()).count();
 }
 
-struct PendingRequest {
-    uint8_t type{0};
-    uint16_t lineId{0};
-    bool valid{false};
+inline QString errnoString()
+{
+    return QString::fromLocal8Bit(strerror(errno));
+}
+
+inline QString errorText(const weft::Error &error)
+{
+    return QString::fromStdString(error.message);
+}
+
+/// read a non-blocking eventfd until it is no longer readable
+void drainFd(int fd)
+{
+    uint64_t v;
+    while (read(fd, &v, sizeof(v)) > 0) {
+    }
+}
+
+/// true if setting up a pin with @p b changes nothing on a pin set up with @p a
+bool sameSetup(const weft::CmdSetPinMode &a, const weft::CmdSetPinMode &b)
+{
+    if (a.mode != b.mode)
+        return false;
+    if (weft::isDigitalInput(a.mode))
+        return a.edges == b.edges && a.debounceUs == b.debounceUs;
+    if (a.mode == weft::PinMode::Pwm)
+        return a.pwmFreqHz == b.pwmFreqHz;
+    return true;
+}
+
+/// errors on the USB link; libweft counts lost messages separately, as they usually are among these as well
+uint64_t linkErrorCount(const weft::SessionStats &stats)
+{
+    return stats.crcErrors + stats.framingErrors + stats.malformedMessages;
+}
+
+/// what the board reports for a PWM output it sets up
+void logPwmTiming(QuillLogger *log, unsigned pin, const weft::PwmTiming &pwm)
+{
+    LOG_INFO(log, "GPIO {}: PWM at {:.3f} Hz with {} duty steps", pin, pwm.frequencyHz(), pwm.dutySteps);
+}
+
+/// PWM duty of a LineCommand, which is 16 bit on the board
+uint16_t pwmDuty(const LineCommand &cmd)
+{
+    return static_cast<uint16_t>(std::min<uint32_t>(cmd.value, 65535));
+}
+
+/// single readings of an analog input, taken from its stream at a lower rate
+struct AnalogReadingState {
+    int gpio{0};
+    unsigned column{0}; /// of the input in the ADC rows
+    double periodUs{0};
+    std::optional<double> nextDevUs{}; /// device time the next reading is due at, unset before the first
 };
 
-struct AnalogEventState {
-    int gpio{0};
-    int column{0};
-    double periodUs{0};
-    double nextDevUs{0};
-    bool started{false};
-};
+const auto CTL_PORT_ID = QStringLiteral("weft-ctl");
+const auto EVENTS_PORT_ID = QStringLiteral("weft-events");
+const auto ANALOG_PORT_ID = QStringLiteral("weft-analog");
+const auto ANALOG_READINGS_PORT_ID = QStringLiteral("weft-analog-readings");
 
 } // namespace
 
@@ -86,42 +160,24 @@ private:
     WeftSettingsDialog *m_dlg;
 
     std::shared_ptr<StreamInputPort<LineCommand>> m_ctlIn;
-    std::shared_ptr<StreamSubscription<LineCommand>> m_ctlSub;
     std::shared_ptr<DataStream<LineReading>> m_evOut;
-    std::shared_ptr<DataStream<SignalBlockU16>> m_anOut;
+    std::shared_ptr<DataStream<SignalBlockU16>> m_anOut;      /// only while analog inputs are configured
+    std::shared_ptr<DataStream<LineReading>> m_anReadingsOut; /// only while an analog input has readings
 
-    std::unique_ptr<SecondaryClockSynchronizer> m_clockSync;
-    WeftClockSync m_pingFilter; // host times: absolute master-clock microseconds
-    int64_t m_startAbsUs{0};
-    bool m_started{false};
-
-    WeftRunConfig m_cfg;
-    int m_wakeFd{-1};
-    std::atomic_bool m_stopped{true};
-
-    // per-run state, only touched by the acquisition thread
-    WeftDevice m_dev;
-    std::array<PendingRequest, 256> m_pending{};
-    uint16_t m_adcMask{0};
-    int m_adcNchan{0};
-    uint32_t m_adcPeriodNs{0};
-    std::vector<AnalogEventState> m_analogEvents;
-    uint64_t m_eventCount{0};
-    uint64_t m_blockCount{0};
-    uint64_t m_lostEvents{0};
-    uint64_t m_droppedBlocks{0};
-    bool m_warnedAdcMask{false};
+    int m_wakeFd{-1}; /// wakes the worker's poll() loop when the run is stopped
 
 public:
-    explicit WeftIOModule(QObject *parent = nullptr)
+    explicit WeftIOModule(WeftIOModuleInfo *modInfo, QObject *parent = nullptr)
         : AbstractModule(parent)
     {
-        m_ctlIn = registerInputPort<LineCommand>(QStringLiteral("weft-ctl"), QStringLiteral("Line Control"));
-        m_evOut = registerOutputPort<LineReading>(QStringLiteral("weft-events"), QStringLiteral("Line Readings"));
-        m_anOut = registerOutputPort<SignalBlockU16>(QStringLiteral("weft-analog"), QStringLiteral("Analog Signals"));
+        m_ctlIn = registerInputPort<LineCommand>(CTL_PORT_ID, QStringLiteral("Line Control"));
+        m_evOut = registerOutputPort<LineReading>(EVENTS_PORT_ID, QStringLiteral("Line Readings"));
 
         m_dlg = new WeftSettingsDialog;
+        m_dlg->setWindowIcon(modInfo->icon());
         addSettingsWindow(m_dlg);
+        connect(m_dlg, &WeftSettingsDialog::pinsChanged, this, &WeftIOModule::updateAnalogPorts);
+        updateAnalogPorts();
 
         m_wakeFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     }
@@ -142,289 +198,915 @@ public:
         return ModuleDriverKind::THREAD_DEDICATED;
     }
 
-    void usbHotplugEvent(UsbHotplugEventKind) override
+    /**
+     * Have the "Analog Signals" port only while the settings have analog inputs, and the
+     * "Analog Readings" port only while one of them emits readings.
+     */
+    void updateAnalogPorts()
     {
-        if (!m_running)
-            m_dlg->scanDevices();
+        const auto cfg = m_dlg->config();
+        const bool hasAnalog = cfg.adcChannelMask() != 0;
+        if (hasAnalog && !m_anOut) {
+            m_anOut = registerOutputPort<SignalBlockU16>(ANALOG_PORT_ID, QStringLiteral("Analog Signals"));
+        } else if (!hasAnalog && m_anOut) {
+            removeOutPortById(ANALOG_PORT_ID);
+            m_anOut.reset();
+        }
+
+        const bool hasReadings = cfg.hasAnalogReadings();
+        if (hasReadings && !m_anReadingsOut) {
+            m_anReadingsOut = registerOutputPort<LineReading>(
+                ANALOG_READINGS_PORT_ID,
+                QStringLiteral("Analog Readings"));
+        } else if (!hasReadings && m_anReadingsOut) {
+            removeOutPortById(ANALOG_READINGS_PORT_ID);
+            m_anReadingsOut.reset();
+        }
+    }
+
+    void usbHotplugEvent(UsbHotplugEventKind kind) override
+    {
+        if (m_running)
+            return;
+        m_dlg->scanDevices();
+
+        // a new tty may not be fully set up yet (or be probed by ModemManager), so look once more later
+        if (kind == UsbHotplugEventKind::DEVICE_ARRIVED)
+            QTimer::singleShot(1500, this, [this] {
+                if (!m_running)
+                    m_dlg->scanDevices();
+            });
     }
 
     bool prepare(const RunInfo &) override
     {
-        m_cfg = m_dlg->config();
-        m_dlg->setRunning(true);
-        m_eventCount = m_blockCount = m_lostEvents = m_droppedBlocks = 0;
-        m_warnedAdcMask = false;
-        m_started = false;
-        m_pending.fill(PendingRequest{});
-        m_pingFilter.reset();
+        const auto cfg = m_dlg->config();
 
-        if (m_cfg.deviceSerial.isEmpty() && m_cfg.devicePath.isEmpty()) {
+        if (cfg.deviceSerial.isEmpty() && cfg.devicePath.isEmpty()) {
             raiseError(QStringLiteral("No Weft board selected. Connect a board and choose it in the module settings."));
             return false;
         }
-
-        // analog channel configuration
-        m_adcMask = 0;
-        m_adcNchan = 0;
-        m_analogEvents.clear();
-        MetaArray signalNames;
-        std::vector<const WeftPinConfig *> analogPins;
-        for (const auto &pc : m_cfg.pins) {
-            if (pc.mode != WEFT_PIN_AIN)
-                continue;
-            const int channel = pc.gpio - m_cfg.adcBasePin;
-            if (channel < 0 || channel >= 16) {
-                raiseError(QStringLiteral("GPIO %1 has no ADC channel.").arg(pc.gpio));
-                return false;
-            }
-            analogPins.push_back(&pc);
-        }
-        std::sort(analogPins.begin(), analogPins.end(), [](const WeftPinConfig *a, const WeftPinConfig *b) {
-            return a->gpio < b->gpio;
-        });
-        for (const auto *pc : analogPins) {
-            m_adcMask |= static_cast<uint16_t>(1u << (pc->gpio - m_cfg.adcBasePin));
-            signalNames.push_back(
-                pc->label.isEmpty() ? QStringLiteral("GPIO%1").arg(pc->gpio).toStdString() : pc->label.toStdString());
-            if (pc->eventsHz > 0) {
-                AnalogEventState st;
-                st.gpio = pc->gpio;
-                st.column = m_adcNchan;
-                st.periodUs = 1e6 / pc->eventsHz;
-                m_analogEvents.push_back(st);
-            }
-            m_adcNchan++;
+        if (m_wakeFd < 0) {
+            raiseError(QStringLiteral("Unable to create the wake-up event for the board thread."));
+            return false;
         }
 
-        if (m_adcNchan > 0) {
-            const double periodNs = 1e9 / m_cfg.adcRateHz;
-            const auto timing = weft_adc_timing_for(
-                static_cast<uint32_t>(std::lround(periodNs)),
-                static_cast<unsigned>(m_adcNchan));
-            if (!timing.valid) {
-                raiseError(QStringLiteral(
-                               "The analog sampling rate of %1 Hz is too high for %2 channel(s); the ADC "
-                               "converts at most 500 kS/s in total.")
-                               .arg(m_cfg.adcRateHz)
-                               .arg(m_adcNchan));
-                return false;
-            }
-            m_adcPeriodNs = timing.period_ns;
-            m_anOut->setDormant(false);
-            m_anOut->setMetadataValue("signal_names", signalNames);
-            m_anOut->setMetadataValue("time_unit", "microseconds");
-            m_anOut->setMetadataValue("data_unit", "adc-counts");
-            m_anOut->setMetadataValue("sample_rate", 1e9 / static_cast<double>(m_adcPeriodNs));
-            m_anOut->setSuggestedDataName(QStringLiteral("%1/analog").arg(datasetNameSuggestion()));
-        } else {
-            m_adcPeriodNs = 0;
-            m_anOut->setDormant(true);
+        auto boardConfig = cfg.boardConfig();
+        const uint16_t adcMask = cfg.adcChannelMask();
+
+        // catch what the board would refuse before the run starts
+        if (cfg.board.gpioCount > MAX_PINS) {
+            raiseError(QStringLiteral("Boards with more than %1 GPIOs are not supported.").arg(MAX_PINS));
+            return false;
         }
-        m_evOut->setMetadataValue("time_unit", "microseconds");
+        if (auto r = weft::validate(boardConfig, cfg.board); !r) {
+            raiseError(QStringLiteral("Invalid Weft IO settings: %1").arg(QString::fromStdString(r.error().message)));
+            return false;
+        }
+        // the ports follow the settings, so this only fails if they were not updated
+        if ((adcMask != 0) != (m_anOut != nullptr) || cfg.hasAnalogReadings() != (m_anReadingsOut != nullptr)) {
+            raiseError(QStringLiteral("The analog output ports do not match the Weft IO settings."));
+            return false;
+        }
+
+        // Lines and signals are named in GPIO order. For the analog inputs, this is the order the
+        // ADC samples their channels in, i.e. the columns of a row of samples.
+        MetaArray digitalLines, digitalNames, analogNames, readingLines, readingNames;
+        std::vector<AnalogReadingState> analogReadings;
+        for (const auto &pc : cfg.pins) {
+            const auto name = pc.label.isEmpty() ? QStringLiteral("GPIO%1").arg(pc.gpio).toStdString()
+                                                 : pc.label.toStdString();
+            if (weft::isDigitalInput(pc.mode)) {
+                digitalLines.push_back(static_cast<int64_t>(pc.gpio));
+                digitalNames.push_back(name);
+            } else if (pc.mode == weft::PinMode::AnalogIn) {
+                if (pc.readingsHz > 0) {
+                    analogReadings.push_back(
+                        AnalogReadingState{
+                            .gpio = pc.gpio,
+                            .column = static_cast<unsigned>(analogNames.size()),
+                            .periodUs = 1e6 / pc.readingsHz});
+                    readingLines.push_back(static_cast<int64_t>(pc.gpio));
+                    readingNames.push_back(name);
+                }
+                analogNames.push_back(name);
+            }
+        }
+
+        m_evOut->setMetadataValue("time_unit", std::string{"microseconds"});
+        m_evOut->setMetadataValue("data_unit", std::string{"ttl"});
+        m_evOut->setMetadataValue("is_digital", true);
+        m_evOut->setMetadataValue("lines", digitalLines);
+        m_evOut->setMetadataValue("signal_names", digitalNames);
         m_evOut->setSuggestedDataName(QStringLiteral("%1/events").arg(datasetNameSuggestion()));
-
-        // streams only carry data once started
         m_evOut->start();
-        if (m_adcNchan > 0)
+
+        if (m_anOut) {
+            // the timestamp of a row is the time its first (lowest) channel was sampled
+            m_anOut->setMetadataValue("signal_names", analogNames);
+            m_anOut->setMetadataValue("time_unit", std::string{"microseconds"});
+            m_anOut->setMetadataValue("data_unit", std::string{"adc-counts"});
+            m_anOut->setMetadataValue("sample_rate", cfg.adcRateHz);
+            m_anOut->setSuggestedDataName(QStringLiteral("%1/analog").arg(datasetNameSuggestion()));
             m_anOut->start();
+        }
+        if (m_anReadingsOut) {
+            m_anReadingsOut->setMetadataValue("time_unit", std::string{"microseconds"});
+            m_anReadingsOut->setMetadataValue("data_unit", std::string{"adc-counts"});
+            m_anReadingsOut->setMetadataValue("is_digital", false);
+            m_anReadingsOut->setMetadataValue("lines", readingLines);
+            m_anReadingsOut->setMetadataValue("signal_names", readingNames);
+            m_anReadingsOut->setSuggestedDataName(QStringLiteral("%1/analog-readings").arg(datasetNameSuggestion()));
+            m_anReadingsOut->start();
+        }
 
-        m_ctlSub = m_ctlIn->hasSubscription() ? m_ctlIn->subscription() : nullptr;
-
-        // clock synchronizer: fed with ping/pong midpoints, drift-corrected timestamps out
-        m_clockSync = initClockSynchronizer();
-        m_clockSync->setCalibrationPointsCount(46);
-        m_clockSync->setTolerance(microseconds_t(150));
-        m_clockSync->setStrategies(TimeSyncStrategy::SHIFT_TIMESTAMPS_FWD | TimeSyncStrategy::SHIFT_TIMESTAMPS_BWD);
-        if (!m_clockSync->start()) {
+        // libweft converts the timestamps; the synchronizer monitors how well that works
+        auto clockSync = initClockSynchronizer();
+        clockSync->setCalibrationPointsCount(46);
+        clockSync->setTolerance(microseconds_t(250));
+        clockSync->setStrategies(TimeSyncStrategy::SHIFT_TIMESTAMPS_FWD | TimeSyncStrategy::SHIFT_TIMESTAMPS_BWD);
+        if (!clockSync->start()) {
             raiseError(QStringLiteral("Unable to set up the clock synchronizer."));
             return false;
         }
 
+        m_dlg->setRunning(true);
+        setWorker(
+            Worker{
+                .cfg = cfg,
+                .boardConfig = std::move(boardConfig),
+                .ctlSub = m_ctlIn->hasSubscription() ? m_ctlIn->subscription() : nullptr,
+                .evOut = m_evOut,
+                .anOut = m_anOut,
+                .anReadingsOut = m_anReadingsOut,
+                .clockSync = std::move(clockSync),
+                .onBoardInfo = mainCallback([this](const weft::BoardInfo &info) {
+                    m_dlg->applyBoardInfo(info);
+                }),
+                .onPinModeChanged = mainCallback([this](const int &gpio, const weft::PinMode &mode) {
+                    m_dlg->applyRuntimePinMode(gpio, mode);
+                }),
+                .wakeFd = m_wakeFd,
+                .adcMask = adcMask,
+                .analogReadings = std::move(analogReadings),
+            });
         return true;
     }
 
-    void runThread(OptionalWaitCondition *waitCondition) override
+    void preStop() override
     {
-        const weft_msg_reset resetMsg{WEFT_RESET_MAGIC};
-        m_stopped = false;
-        struct StoppedGuard {
-            std::atomic_bool &flag;
-            WeftDevice &dev;
-            ~StoppedGuard()
-            {
-                dev.close();
-                flag = true;
-            }
-        } guard{m_stopped, m_dev};
-
-        QString error;
-        if (!setupDevice(&error)) {
-            raiseError(error);
-            return;
-        }
-
-        // estimate the clock offset before the run starts, so the very first events
-        // can be converted while the synchronizer is still calibrating
-        preliminaryPingBurst();
-
-        int ctlFd = -1;
-        if (m_ctlSub)
-            ctlFd = m_ctlSub->enableNotify();
-
-        const int pingFd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
-        if (pingFd < 0) {
-            raiseError(QStringLiteral("Unable to create timer: %1").arg(QString::fromLocal8Bit(strerror(errno))));
-            return;
-        }
-        struct FdGuard {
-            int fd;
-            ~FdGuard()
-            {
-                close(fd);
-            }
-        } pingGuard{pingFd};
-
-        // wait for all modules to be ready; the master clock starts right before we are released
-        waitCondition->wait(this);
-        m_startAbsUs = absUs(m_syTimer->startTime());
-        m_started = true;
-
-        // start streaming
-        const weft_msg_stream streamMask{
-            static_cast<uint8_t>(WEFT_STREAM_DIGITAL | (m_adcNchan > 0 ? WEFT_STREAM_ADC : 0))};
-        if (!m_dev.requestAck(WEFT_MSG_STREAM_START, &streamMask, sizeof(streamMask), 1000, &error)) {
-            raiseError(QStringLiteral("Unable to start data streams: %1").arg(error));
-            return;
-        }
-
-        // fast pings until the synchronizer is calibrated, then the configured interval
-        armTimer(pingFd, CALIBRATION_PING_INTERVAL_MS);
-        bool calibrating = true;
-        const int64_t calibrationStartUs = absUsNow();
-
-        std::vector<WeftFrame> frames;
-        frames.reserve(64);
-        int64_t lastStatusUs = 0;
-
-        while (m_running) {
-            struct pollfd fds[4];
-            int nfds = 0;
-            const int ttyIdx = nfds;
-            fds[nfds++] = {m_dev.fd(), static_cast<short>(POLLIN | (m_dev.txPending() ? POLLOUT : 0)), 0};
-            const int wakeIdx = nfds;
-            fds[nfds++] = {m_wakeFd, POLLIN, 0};
-            const int pingIdx = nfds;
-            fds[nfds++] = {pingFd, POLLIN, 0};
-            int ctlIdx = -1;
-            if (ctlFd >= 0) {
-                ctlIdx = nfds;
-                fds[nfds++] = {ctlFd, POLLIN, 0};
-            }
-
-            const int r = poll(fds, nfds, 250);
-            const int64_t nowAbs = absUsNow();
-            if (r < 0) {
-                if (errno == EINTR)
-                    continue;
-                raiseError(QStringLiteral("poll() failed: %1").arg(QString::fromLocal8Bit(strerror(errno))));
-                break;
-            }
-
-            if (fds[ttyIdx].revents & (POLLERR | POLLHUP | POLLNVAL)) {
-                raiseError(QStringLiteral("The Weft board was disconnected."));
-                break;
-            }
-            if (fds[ttyIdx].revents & POLLIN) {
-                frames.clear();
-                if (!m_dev.pump(frames, &error)) {
-                    raiseError(QStringLiteral("Communication with the Weft board failed: %1").arg(error));
-                    break;
-                }
-                for (const auto &f : frames)
-                    handleFrame(f, nowAbs);
-            }
-            if (fds[ttyIdx].revents & POLLOUT) {
-                if (!m_dev.flushTx(&error) && !error.isEmpty()) {
-                    raiseError(QStringLiteral("Communication with the Weft board failed: %1").arg(error));
-                    break;
-                }
-            }
-
-            if (fds[wakeIdx].revents & POLLIN) {
-                uint64_t v;
-                while (read(m_wakeFd, &v, sizeof(v)) > 0) {
-                }
-            }
-
-            if (fds[pingIdx].revents & POLLIN) {
-                uint64_t expirations;
-                while (read(pingFd, &expirations, sizeof(expirations)) > 0) {
-                }
-                sendPing();
-                if (calibrating && (m_clockSync->isCalibrated() || nowAbs - calibrationStartUs > CALIBRATION_MAX_US)) {
-                    calibrating = false;
-                    armTimer(pingFd, m_cfg.pingIntervalMs);
-                    if (m_clockSync->isCalibrated()) {
-                        LOG_INFO(
-                            m_log,
-                            "Clock synchronizer calibrated after {} ms (offset to master: {} µs, best RTT: {} µs)",
-                            (nowAbs - calibrationStartUs) / 1000,
-                            m_clockSync->expectedOffsetToMaster().count(),
-                            m_pingFilter.minRttUs());
-                    } else {
-                        LOG_WARNING(
-                            m_log,
-                            "Clock synchronizer did not calibrate within the expected time (accepted {} of {} pings); "
-                            "continuing at the regular interval",
-                            m_pingFilter.acceptedCount(),
-                            m_pingFilter.acceptedCount() + m_pingFilter.rejectedCount());
-                    }
-                }
-            }
-
-            if (ctlIdx >= 0 && (fds[ctlIdx].revents & POLLIN)) {
-                m_ctlSub->acknowledgeNotify();
-                for (int i = 0; i < MAX_COMMANDS_PER_WAKE; i++) {
-                    const auto maybeCmd = m_ctlSub->peekNext();
-                    if (!maybeCmd.has_value())
-                        break;
-                    processLineCommand(maybeCmd.value());
-                }
-                m_ctlSub->rearmNotifyIfPending();
-            }
-
-            if (nowAbs - lastStatusUs > 2 * 1000 * 1000) {
-                lastStatusUs = nowAbs;
-                updateStatus();
-            }
-        }
-
-        if (m_ctlSub)
-            m_ctlSub->disableNotify();
-
-        // best effort: quiet the board (closing the port resets it anyway via DTR)
-        if (m_dev.isOpen()) {
-            const weft_msg_stream all{WEFT_STREAM_ALL};
-            m_dev.requestAck(WEFT_MSG_STREAM_STOP, &all, sizeof(all), 200, &error);
-            m_dev.requestAck(WEFT_MSG_RESET, &resetMsg, sizeof(resetMsg), 200, &error);
+        // the worker may be waiting for the board in poll(), wake it so it ends right away
+        const uint64_t one = 1;
+        if (write(m_wakeFd, &one, sizeof(one)) < 0) {
+            // nothing sensible to do, the poll() timeout ends the worker's loop as well
         }
     }
 
-    void stop() override
-    {
-        m_running = false;
-        if (m_wakeFd >= 0) {
-            const uint64_t one = 1;
-            if (write(m_wakeFd, &one, sizeof(one)) < 0) {
-                // nothing sensible to do; the poll timeout will pick up m_running
+    /**
+     * Talks to the Weft board, in the module's dedicated thread.
+     *
+     * Before the run starts, the worker connects to the board, applies the pin configuration
+     * and calibrates the clock. During the run, a poll() loop waits for data from the board,
+     * line commands from other modules and the wake-up event that ends the run. libweft's
+     * Session decodes the data, keeps the clock estimate up to date and sends the pings for it.
+     */
+    struct Worker {
+        WorkerContext mod{};
+        WeftRunConfig cfg;
+        weft::BoardConfig boardConfig;
+        std::shared_ptr<StreamSubscription<LineCommand>> ctlSub;
+        std::shared_ptr<DataStream<LineReading>> evOut;
+        std::shared_ptr<DataStream<SignalBlockU16>> anOut;
+        std::shared_ptr<DataStream<LineReading>> anReadingsOut;
+        std::unique_ptr<SecondaryClockSynchronizer> clockSync;
+        MainCallback<weft::BoardInfo> onBoardInfo;
+        MainCallback<int, weft::PinMode> onPinModeChanged;
+        int wakeFd{-1}; /// owned by the module, which signals it to end the run
+
+        // analog acquisition, as set up by the module
+        uint16_t adcMask{0};
+        std::vector<AnalogReadingState> analogReadings;
+
+        // state of the thread
+        weft::Session *session{nullptr}; /// valid while run() runs
+        int64_t startAbsUs{0};
+        bool started{false};
+        bool streaming{false};
+        /// what each pin was last asked to be, unset while that is not known
+        std::array<std::optional<weft::CmdSetPinMode>, MAX_PINS> pinSetup{};
+        QString lastFailure{};
+        uint64_t reportedLinkErrors{0};
+        uint64_t reportedLostFrames{0};
+        uint64_t reportedLostEvents{0};
+        uint64_t reportedDroppedBlocks{0};
+        uint64_t reportedPauses{0};
+        uint64_t pausedPinsSinceReport{0};
+
+        // statistics, read back by the module once the run has ended
+        uint64_t eventCount{0};
+        uint64_t blockCount{0};
+        uint64_t inputPauses{0};
+        uint64_t commandFailures{0};
+        weft::SessionStats sessionStats{};
+        weft::ClockStatus clockStatus{};
+
+        /// receives everything the session decodes
+        struct Handler final : weft::SessionHandler {
+            Worker &w;
+
+            explicit Handler(Worker &worker)
+                : w(worker)
+            {
+            }
+
+            void onDigitalEvent(const weft::DigitalEvent &event) override
+            {
+                if (!w.streaming)
+                    return;
+                // the board stops reporting an input whose edges come too fast for a moment
+                if (event.kind == weft::DigitalEventKind::Paused) {
+                    w.inputPauses++;
+                    if (event.pin < MAX_PINS)
+                        w.pausedPinsSinceReport |= 1ull << event.pin;
+                }
+                // Paused and Resumed carry the input's level as well, so they are readings too
+                w.pushReading(*w.evOut, event.pin, event.level ? 1 : 0, event.tDevUs);
+                w.eventCount++;
+            }
+
+            void onAdcBlock(const weft::AdcBlock &block) override
+            {
+                if (w.streaming)
+                    w.handleAdcBlock(block);
+            }
+
+            void onReply(const weft::Reply &reply) override
+            {
+                w.handleReply(reply);
+            }
+
+            void onPingExchange(const weft::ClockSample &sample, bool accepted) override
+            {
+                w.feedClockMonitor(sample, accepted);
+            }
+
+            void onDeviceLog(weft::LogLevel level, std::string_view text) override
+            {
+                if (level >= weft::LogLevel::Warning)
+                    LOG_WARNING(w.mod.log, "Board: {}", text);
+                else
+                    LOG_INFO(w.mod.log, "Board: {}", text);
+            }
+        };
+
+        /// the serial connection to the board and the libweft objects that talk over it
+        struct Connection {
+            weft::SerialPort port;
+            Handler handler;
+            weft::Board board;
+
+            explicit Connection(Worker &w)
+                : handler(w),
+                  board(port, handler, weft::SessionOptions{.hostClock = absUsNow})
+            {
+            }
+        };
+
+        std::expected<void, QString> run()
+        {
+            Connection conn(*this);
+            session = &conn.board.session();
+
+            // connecting resets the board, which leaves the pins we do not configure unused
+            for (unsigned gpio = 0; gpio < pinSetup.size(); gpio++)
+                pinSetup[gpio] = weft::CmdSetPinMode{.pin = static_cast<uint8_t>(gpio)};
+            for (const auto &pin : boardConfig.pins)
+                pinSetup[pin.pin] = pin;
+
+            auto res = runBoard(conn);
+
+            sessionStats = session->stats();
+            clockStatus = session->clockStatus();
+            session = nullptr;
+            return res;
+        }
+
+        std::expected<void, QString> runBoard(Connection &conn)
+        {
+            if (auto res = setupBoard(conn); !res) {
+                // the pins may be set up already, and closing the port only resets a board that streams
+                if (conn.port.isOpen())
+                    conn.board.shutdown();
+                return res;
+            }
+
+            const int ctlFd = ctlSub ? ctlSub->enableNotify() : -1;
+
+            // a wake-up meant for an earlier run must not end this one
+            drainFd(wakeFd);
+
+            // the master clock starts right before we are released
+            mod.waitForStart();
+            startAbsUs = absUs(mod.timer->startTime());
+
+            // the start may have been aborted, e.g. because another module failed
+            std::expected<void, QString> res;
+            if (mod.running()) {
+                started = true;
+                res = acquire(conn, ctlFd);
+                // what went wrong since the last status update
+                reportProblems(session->stats());
+            }
+
+            if (ctlSub)
+                ctlSub->disableNotify();
+            streaming = false;
+            // returns the pins to their unused state and stops the streams
+            if (conn.port.isOpen())
+                conn.board.shutdown();
+            return res;
+        }
+
+        /**
+         * Open the port, check the board and apply the pin configuration.
+         */
+        std::expected<void, QString> setupBoard(Connection &conn)
+        {
+            auto &port = conn.port;
+            auto &board = conn.board;
+            const auto path = findWeftDevicePath(cfg.deviceSerial, cfg.devicePath);
+            if (path.isEmpty())
+                return std::unexpected(QStringLiteral("The Weft board \"%1\" is not connected.")
+                                           .arg(cfg.deviceSerial.isEmpty() ? cfg.devicePath : cfg.deviceSerial));
+
+            // a freshly plugged-in board may be probed by ModemManager for a moment
+            // (running() only becomes true once the run starts, so it must not gate this pre-start setup)
+            auto opened = port.open(path.toStdString());
+            for (int attempt = 1; attempt < OPEN_ATTEMPTS && !opened && opened.error().kind == weft::ErrorKind::Busy;
+                 attempt++) {
+                std::this_thread::sleep_for(OPEN_RETRY_DELAY);
+                opened = port.open(path.toStdString());
+            }
+            if (!opened)
+                return std::unexpected(errorText(opened.error()));
+
+            const auto info = board.connect();
+            if (!info)
+                return std::unexpected(QStringLiteral("%1 (%2)").arg(errorText(info.error()), path));
+            // on a mismatch, the settings must stay as they are until the user had a look at them
+            if (!weftSameLayout(*info, cfg.board))
+                return std::unexpected(
+                    QStringLiteral(
+                        "The connected Weft board (%1) has a different pin layout than the board the settings were "
+                        "made for (%2). Please open the Weft IO settings and check the pin configuration.")
+                        .arg(weftBoardSummary(*info), weftBoardSummary(cfg.board)));
+            onBoardInfo(*info);
+
+            LOG_INFO(
+                mod.log,
+                "Connected to Weft board {} at {} ({}, firmware {}, {} GPIOs)",
+                info->serialNumber(),
+                path.toStdString(),
+                weft::toString(info->chip),
+                info->firmwareVersion(),
+                info->gpioCount);
+            mod.setStatusMessage(QStringLiteral("Connected (%1, firmware %2)")
+                                     .arg(
+                                         QString::fromLatin1(weft::toString(info->chip)),
+                                         QString::fromStdString(info->firmwareVersion())));
+
+            if (auto r = configureBoard(board, *info); !r)
+                return r;
+
+            // estimate the clock before the run starts, so the very first events can be converted
+            if (auto r = board.calibrateClock(); !r)
+                return std::unexpected(
+                    QStringLiteral(
+                        "%1. The USB connection to the board is too congested for precise timestamps; please connect "
+                        "it directly to the computer instead of through a hub or a virtual machine.")
+                        .arg(errorText(r.error())));
+            // calibrateClock() only succeeds once there is an estimate
+            const auto clock = session->clockStatus();
+            LOG_DEBUG(
+                mod.log,
+                "Preliminary clock offset: {} µs (best RTT {} µs)",
+                clock.estimate->offsetUs,
+                clock.bestRttUs.value_or(-1));
+
+            return {};
+        }
+
+        /**
+         * Apply the pin and ADC configuration, like weft::Board::configure() does, but look at
+         * the timings the board picked.
+         */
+        std::expected<void, QString> configureBoard(weft::Board &board, const weft::BoardInfo &info)
+        {
+            if (auto r = weft::validate(boardConfig, info); !r)
+                return std::unexpected(errorText(r.error()));
+
+            for (const auto &pin : boardConfig.pins) {
+                const auto reply = board.request(pin);
+                if (!reply)
+                    return std::unexpected(
+                        QStringLiteral("Unable to configure the board: %1").arg(errorText(reply.error())));
+                if (const auto *pwm = std::get_if<weft::PwmTiming>(&*reply))
+                    logPwmTiming(mod.log, pin.pin, *pwm);
+            }
+
+            if (!boardConfig.adc.has_value())
+                return {};
+            const auto reply = board.request(*boardConfig.adc);
+            if (!reply)
+                return std::unexpected(
+                    QStringLiteral("Unable to configure the board: %1").arg(errorText(reply.error())));
+            const auto *timing = std::get_if<weft::AdcTiming>(&*reply);
+            if (timing == nullptr)
+                return std::unexpected(QStringLiteral("The board did not report the timing of its analog inputs."));
+
+            // the stream metadata announced the requested rate, which must be what the board samples at
+            const double rateHz = timing->rateHz();
+            if (std::abs(rateHz / cfg.adcRateHz - 1.0) > MAX_ADC_RATE_DEVIATION)
+                return std::unexpected(
+                    QStringLiteral(
+                        "The board can not sample the analog inputs at %1 Hz, the closest rate it can do is "
+                        "%2 Hz. Please change the analog sampling rate in the Weft IO settings.")
+                        .arg(cfg.adcRateHz, 0, 'f', 2)
+                        .arg(rateHz, 0, 'f', 2));
+            LOG_INFO(mod.log, "Sampling the analog inputs at {:.6f} Hz", rateHz);
+            return {};
+        }
+
+        /**
+         * Stream data from the board until the run ends.
+         */
+        std::expected<void, QString> acquire(Connection &conn, int ctlFd)
+        {
+            auto &port = conn.port;
+            auto &board = conn.board;
+            auto &handler = conn.handler;
+
+            // waiting for the start may have taken a while, so refresh the clock estimate first
+            if (auto r = board.calibrateClock(START_CLOCK_REFRESH_PINGS); !r)
+                return std::unexpected(QStringLiteral("Lost the clock of the board: %1").arg(errorText(r.error())));
+
+            // the initial level snapshots arrive right after the reply, the handler pushes them
+            streaming = true;
+            const auto streams = boardConfig.adc.has_value() ? weft::Streams::All : weft::Streams::Digital;
+            if (auto r = board.request(weft::CmdStartStreams{.streams = streams}); !r)
+                return std::unexpected(QStringLiteral("Unable to start data streams: %1").arg(errorText(r.error())));
+
+            // ping faster at first, until enough time passed to fit the clock drift
+            session->setPingInterval(STARTUP_PING_INTERVAL);
+            bool startupPings = true;
+            const int64_t acquireStartUs = absUsNow();
+
+            std::array<std::byte, 16384> buffer;
+            int64_t lastStatusUs = acquireStartUs;
+            while (mod.running()) {
+                if (startupPings && absUsNow() - acquireStartUs > STARTUP_PING_PHASE_US) {
+                    startupPings = false;
+                    session->setPingInterval(std::chrono::milliseconds(cfg.pingIntervalMs));
+                    logClockFit(session->clockStatus());
+                }
+
+                const auto wait = std::min<int64_t>(session->service(handler).count(), MAX_POLL_WAIT_US);
+                if (session->hasPendingOutput()) {
+                    // all of it in one write, see Session::pendingOutput()
+                    const auto n = port.writeSome(session->pendingOutput());
+                    if (!n)
+                        return std::unexpected(
+                            QStringLiteral("Communication with the Weft board failed: %1").arg(errorText(n.error())));
+                    session->consumeOutput(*n);
+                }
+
+                // the line commands are only watched if something is connected to their port
+                struct pollfd fds[] = {
+                    {port.fd(), static_cast<short>(POLLIN | (session->hasPendingOutput() ? POLLOUT : 0)), 0},
+                    {wakeFd,    POLLIN,                                                                   0},
+                    {ctlFd,     POLLIN,                                                                   0},
+                };
+                const nfds_t nfds = ctlFd >= 0 ? 3 : 2;
+
+                // ppoll() for microsecond timeouts, so the session can spread its pings over the USB frame
+                const struct timespec timeout{
+                    .tv_sec = static_cast<time_t>(wait / 1000000),
+                    .tv_nsec = static_cast<long>(wait % 1000000) * 1000};
+                const int r = ppoll(fds, nfds, &timeout, nullptr);
+                if (r < 0) {
+                    if (errno == EINTR)
+                        continue;
+                    return std::unexpected(QStringLiteral("poll() failed: %1").arg(errnoString()));
+                }
+
+                // a board that went away only shows up here, reading from it just returns nothing
+                if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL))
+                    return std::unexpected(QStringLiteral("The Weft board was disconnected."));
+                if (fds[0].revents & POLLIN) {
+                    for (;;) {
+                        // take the time first, it dates ping replies
+                        const int64_t rxTime = session->hostNowUs();
+                        const auto n = port.readAvailable(buffer);
+                        if (!n)
+                            return std::unexpected(QStringLiteral("Communication with the Weft board failed: %1")
+                                                       .arg(errorText(n.error())));
+                        if (*n == 0)
+                            break;
+                        session->receive(std::span(buffer).first(*n), handler, rxTime);
+                        if (*n < buffer.size())
+                            break;
+                    }
+                }
+
+                // the module is about to stop the run
+                if (fds[1].revents & POLLIN)
+                    break;
+
+                if (ctlFd >= 0 && (fds[2].revents & POLLIN)) {
+                    ctlSub->acknowledgeNotify();
+                    for (int i = 0; i < MAX_COMMANDS_PER_WAKE; i++) {
+                        const auto maybeCmd = ctlSub->peekNext();
+                        if (!maybeCmd.has_value())
+                            break;
+                        processLineCommand(maybeCmd.value());
+                    }
+                    ctlSub->rearmNotifyIfPending();
+                }
+
+                const int64_t nowUs = absUsNow();
+                if (nowUs - lastStatusUs > STATUS_INTERVAL_US) {
+                    lastStatusUs = nowUs;
+                    updateStatus();
+                }
+            }
+
+            return {};
+        }
+
+        void logClockFit(const weft::ClockStatus &clock)
+        {
+            const auto pings = clock.accepted + clock.rejected;
+            if (!clock.estimate.has_value()) {
+                LOG_WARNING(
+                    mod.log,
+                    "No estimate of the board's clock yet ({} of {} pings accepted)",
+                    clock.accepted,
+                    pings);
+                return;
+            }
+            if (!clock.estimate->driftPpm.has_value()) {
+                LOG_INFO(
+                    mod.log,
+                    "Clock drift of the board not fitted yet: jitter {:.1f} µs ({} of {} pings accepted)",
+                    clock.estimate->jitterUs,
+                    clock.accepted,
+                    pings);
+                return;
+            }
+            LOG_INFO(
+                mod.log,
+                "Clock of the board fitted: drift {:.2f} ppm, jitter {:.1f} µs, best RTT {} µs ({} of {} pings "
+                "accepted)",
+                *clock.estimate->driftPpm,
+                clock.estimate->jitterUs,
+                clock.bestRttUs.value_or(-1),
+                clock.accepted,
+                pings);
+        }
+
+        /**
+         * Convert a device timestamp (µs since board boot) to master time.
+         */
+        microseconds_t toMaster(uint64_t tDevUs) const
+        {
+            // the session's host clock is the master clock, see SessionOptions::hostClock
+            const auto hostUs = session != nullptr ? session->deviceToHostUs(tDevUs) : std::nullopt;
+            if (!hostUs.has_value())
+                return microseconds_t(0);
+            return microseconds_t(std::max<int64_t>(*hostUs - startAbsUs, 0));
+        }
+
+        /**
+         * Feed ping exchanges of the run to the SecondaryClockSynchronizer. The conversion itself is
+         * done by libweft's fit of offset and drift; the synchronizer sees how far the actual
+         * exchanges are off that fit and reports the quality of the synchronization.
+         */
+        void feedClockMonitor(const weft::ClockSample &sample, bool accepted)
+        {
+            if (!accepted || !started || session == nullptr)
+                return;
+            const auto fitted = session->deviceToHostUs(static_cast<uint64_t>(sample.devMidUs));
+            microseconds_t master(sample.hostMidUs - startAbsUs);
+            if (!fitted.has_value() || master.count() < 0)
+                return;
+            clockSync->processTimestamp(master, microseconds_t(*fitted - startAbsUs));
+        }
+
+        void pushReading(DataStream<LineReading> &stream, uint16_t lineId, uint32_t value, uint64_t tDevUs)
+        {
+            LineReading r;
+            r.lineId = lineId;
+            r.value = value;
+            r.time = toMaster(tDevUs);
+            stream.push(r);
+        }
+
+        void handleAdcBlock(const weft::AdcBlock &block)
+        {
+            if (block.channelMask != adcMask) {
+                noteFailure(QStringLiteral("Received analog data for unexpected channel set 0x%1")
+                                .arg(block.channelMask, 0, 16));
+                return;
+            }
+
+            const auto rows = block.rowCount();
+            const auto nchan = block.channelCount();
+            SignalBlockU16 out(static_cast<uint>(rows), static_cast<uint>(nchan));
+            for (size_t r = 0; r < rows; r++) {
+                // a row is stamped with the time of its first (lowest) channel
+                out.timestamps(static_cast<Eigen::Index>(r)) = static_cast<uint64_t>(
+                    toMaster(block.rowTimeUs(r)).count());
+                for (unsigned c = 0; c < nchan; c++)
+                    out.data(static_cast<Eigen::Index>(r), c) = block.sample(r, c);
+
+                // readings of single channels at a lower rate, with the exact time of their sample
+                for (auto &st : analogReadings) {
+                    const uint64_t tDev = block.sampleTimeUs(r, st.column);
+                    const auto t = static_cast<double>(tDev);
+                    if (st.nextDevUs.has_value() && t < *st.nextDevUs)
+                        continue;
+                    pushReading(*anReadingsOut, static_cast<uint16_t>(st.gpio), block.sample(r, st.column), tDev);
+                    // step from the last due time, so the readings keep their rate exactly
+                    double next = st.nextDevUs.value_or(t);
+                    while (next <= t)
+                        next += st.periodUs;
+                    st.nextDevUs = next;
+                }
+            }
+            anOut->push(std::move(out));
+            blockCount++;
+        }
+
+        void handleReply(const weft::Reply &reply)
+        {
+            const auto lineId = static_cast<uint16_t>(reply.tag);
+            const auto *m = std::get_if<weft::CmdSetPinMode>(&reply.command);
+            if (!reply.result.has_value()) {
+                noteFailure(QStringLiteral("Line %1: %2").arg(lineId).arg(errorText(reply.result.error())));
+                // the board may have refused the new mode, or applied it without its answer reaching us
+                if (m != nullptr)
+                    pinSetup[m->pin].reset();
+                return;
+            }
+
+            // a line command changed the mode of a pin; the settings follow
+            if (m != nullptr) {
+                onPinModeChanged(m->pin, m->mode);
+                if (const auto *pwm = std::get_if<weft::PwmTiming>(&*reply.result))
+                    logPwmTiming(mod.log, m->pin, *pwm);
             }
         }
-        while (!m_stopped)
-            appProcessEvents();
 
-        safeStopSynchronizer(m_clockSync);
+        /**
+         * Count a command that failed (or anything else that went wrong without ending the run),
+         * and log it unless too many were logged already.
+         */
+        void noteFailure(const QString &message)
+        {
+            commandFailures++;
+            lastFailure = message;
+            if (commandFailures <= MAX_LOGGED_FAILURES) {
+                LOG_WARNING(mod.log, "{}", message.toStdString());
+                if (commandFailures == MAX_LOGGED_FAILURES)
+                    LOG_WARNING(mod.log, "Further failed commands will only be counted, not logged");
+            }
+        }
+
+        bool sendCommand(const weft::Command &command, uint16_t lineId)
+        {
+            if (const auto r = session->send(command, lineId); !r) {
+                noteFailure(QStringLiteral("Line %1: %2").arg(lineId).arg(errorText(r.error())));
+                return false;
+            }
+            return true;
+        }
+
+        static uint32_t pulseDurationUs(const LineCommand &cmd)
+        {
+            const int64_t us = cmd.duration.count();
+            if (us <= 0)
+                return DEFAULT_PULSE_US;
+            return static_cast<uint32_t>(std::min<int64_t>(us, std::numeric_limits<uint32_t>::max()));
+        }
+
+        /**
+         * What a runtime SET_MODE asks the board for. Nothing if the command changes nothing on
+         * an analog input, or if it can not be done, which is noted as failure.
+         */
+        std::optional<weft::CmdSetPinMode> pinModeFor(const LineCommand &cmd)
+        {
+            // the pin table has what the command does not carry, e.g. the edges to report
+            const auto *configured = cfg.pin(cmd.lineId);
+            auto pc = configured != nullptr ? *configured : WeftPinConfig{.gpio = cmd.lineId};
+
+            if (cmd.flags.hasFlag(LineModeFlag::IS_OUTPUT)) {
+                pc.mode = cmd.flags.hasFlag(LineModeFlag::ANALOG) ? weft::PinMode::Pwm : weft::PinMode::DigitalOut;
+                return cfg.pinModeRequest(pc);
+            }
+
+            if (!cmd.flags.hasFlag(LineModeFlag::IS_INPUT)) {
+                noteFailure(QStringLiteral("SET_MODE for line %1 specifies neither input nor output").arg(cmd.lineId));
+                return std::nullopt;
+            }
+
+            // the ADC stream is set up before the run, its inputs stay analog inputs
+            if (pc.mode == weft::PinMode::AnalogIn)
+                return std::nullopt;
+            if (cmd.flags.hasFlag(LineModeFlag::ANALOG)) {
+                noteFailure(
+                    QStringLiteral(
+                        "Line %1 can only be an analog input if it is configured as one in the Weft IO settings")
+                        .arg(cmd.lineId));
+                return std::nullopt;
+            }
+
+            // with PULL_DEFAULT, a digital input of the pin table keeps its pull resistor
+            const bool keepPull = cmd.flags.hasFlag(LineModeFlag::PULL_DEFAULT) && weft::isDigitalInput(pc.mode);
+            if (cmd.flags.hasFlag(LineModeFlag::PULL_UP))
+                pc.mode = weft::PinMode::DigitalInPullUp;
+            else if (cmd.flags.hasFlag(LineModeFlag::PULL_DOWN))
+                pc.mode = weft::PinMode::DigitalInPullDown;
+            else if (!keepPull)
+                pc.mode = weft::PinMode::DigitalIn;
+            return cfg.pinModeRequest(pc);
+        }
+
+        void processLineCommand(const LineCommand &cmd)
+        {
+            if (cmd.lineId >= cfg.board.gpioCount) {
+                noteFailure(QStringLiteral("Line %1 does not exist on this board (it has %2 GPIOs)")
+                                .arg(cmd.lineId)
+                                .arg(cfg.board.gpioCount));
+                return;
+            }
+            const auto pin = static_cast<uint8_t>(cmd.lineId);
+
+            switch (cmd.kind) {
+            case LineCommandKind::SET_MODE: {
+                // the board sets a pin up anew on every request, which would e.g. drop an output to low
+                const auto m = pinModeFor(cmd);
+                if (!m.has_value() || (pinSetup[pin].has_value() && sameSetup(*pinSetup[pin], *m)))
+                    return;
+                if (sendCommand(*m, cmd.lineId))
+                    pinSetup[pin] = *m;
+                return;
+            }
+
+            case LineCommandKind::WRITE_DIGITAL:
+                sendCommand(weft::CmdWriteDigital{.pin = pin, .level = cmd.value != 0}, cmd.lineId);
+                return;
+
+            case LineCommandKind::WRITE_ANALOG:
+                sendCommand(weft::CmdWritePwm{.pin = pin, .duty = pwmDuty(cmd)}, cmd.lineId);
+                return;
+
+            case LineCommandKind::WRITE_DIGITAL_PULSE:
+                sendCommand(
+                    weft::CmdPulseDigital{.pin = pin, .level = cmd.value != 0, .durationUs = pulseDurationUs(cmd)},
+                    cmd.lineId);
+                return;
+
+            case LineCommandKind::WRITE_ANALOG_PULSE:
+                sendCommand(
+                    weft::CmdPulsePwm{.pin = pin, .duty = pwmDuty(cmd), .durationUs = pulseDurationUs(cmd)},
+                    cmd.lineId);
+                return;
+
+            default:
+                noteFailure(QStringLiteral("Unsupported line command kind %1").arg(static_cast<int>(cmd.kind)));
+                return;
+            }
+        }
+
+        /// problems that were noticed since the last status update, logged once per interval
+        void reportProblems(const weft::SessionStats &stats)
+        {
+            const uint64_t linkErrors = linkErrorCount(stats);
+            if (linkErrors > reportedLinkErrors || stats.lostFrames > reportedLostFrames) {
+                LOG_WARNING(
+                    mod.log,
+                    "Transmission errors on the USB link to the board, some data may be missing "
+                    "(CRC errors: {}, framing errors: {}, malformed messages: {}, lost messages: {})",
+                    stats.crcErrors,
+                    stats.framingErrors,
+                    stats.malformedMessages,
+                    stats.lostFrames);
+                reportedLinkErrors = linkErrors;
+                reportedLostFrames = stats.lostFrames;
+            }
+            if (stats.lostDigitalEvents > reportedLostEvents) {
+                LOG_WARNING(
+                    mod.log,
+                    "The board lost {} digital event(s): the inputs changed faster than USB could carry the events",
+                    stats.lostDigitalEvents - reportedLostEvents);
+                reportedLostEvents = stats.lostDigitalEvents;
+            }
+            if (stats.droppedAdcBlocks > reportedDroppedBlocks) {
+                LOG_WARNING(
+                    mod.log,
+                    "The board dropped {} analog data block(s) because the computer did not read them fast enough",
+                    stats.droppedAdcBlocks - reportedDroppedBlocks);
+                reportedDroppedBlocks = stats.droppedAdcBlocks;
+            }
+            if (inputPauses > reportedPauses) {
+                QStringList pins;
+                for (unsigned gpio = 0; gpio < 64; gpio++) {
+                    if (pausedPinsSinceReport & (1ull << gpio))
+                        pins.append(QString::number(gpio));
+                }
+                LOG_WARNING(
+                    mod.log,
+                    "The edges of GPIO {} came too fast, the board stopped reporting them for a moment ({} time(s))",
+                    pins.join(QStringLiteral(", ")).toStdString(),
+                    inputPauses - reportedPauses);
+                reportedPauses = inputPauses;
+                pausedPinsSinceReport = 0;
+            }
+        }
+
+        void updateStatus()
+        {
+            const auto &stats = session->stats();
+            reportProblems(stats);
+
+            QStringList parts;
+            parts.append(QStringLiteral("%1 events").arg(eventCount));
+            if (adcMask != 0)
+                parts.append(QStringLiteral("%1 analog blocks").arg(blockCount));
+            if (stats.lostDigitalEvents > 0)
+                parts.append(QStringLiteral("%1 events lost").arg(stats.lostDigitalEvents));
+            if (inputPauses > 0)
+                parts.append(QStringLiteral("%1 input pauses").arg(inputPauses));
+            if (stats.droppedAdcBlocks > 0)
+                parts.append(QStringLiteral("%1 blocks dropped").arg(stats.droppedAdcBlocks));
+            if (linkErrorCount(stats) > 0)
+                parts.append(QStringLiteral("%1 link errors").arg(linkErrorCount(stats)));
+            if (stats.lostFrames > 0)
+                parts.append(QStringLiteral("%1 messages lost").arg(stats.lostFrames));
+            if (commandFailures > 0)
+                parts.append(QStringLiteral("%1 failed commands (last: %2)").arg(commandFailures).arg(lastFailure));
+
+            const auto clock = session->clockStatus();
+            QString status = parts.join(QStringLiteral(", "));
+            if (clock.estimate.has_value())
+                status += QStringLiteral(" (clock jitter %1 µs)").arg(clock.estimate->jitterUs, 0, 'f', 1);
+            mod.setStatusMessage(status);
+        }
+    };
+
+    void stop() override
+    {
+        if (auto worker = takeWorker<Worker>()) {
+            // the thread has finished, so nothing uses the synchronizer anymore
+            safeStopSynchronizer(worker->clockSync);
+
+            const auto &link = worker->sessionStats;
+            const auto &clock = worker->clockStatus;
+            setRunStatistic(QStringLiteral("digital_events"), static_cast<qulonglong>(worker->eventCount));
+            setRunStatistic(QStringLiteral("digital_events_lost"), static_cast<qulonglong>(link.lostDigitalEvents));
+            setRunStatistic(QStringLiteral("digital_inputs_paused"), static_cast<qulonglong>(worker->inputPauses));
+            setRunStatistic(QStringLiteral("analog_blocks"), static_cast<qulonglong>(worker->blockCount));
+            setRunStatistic(QStringLiteral("analog_blocks_dropped"), static_cast<qulonglong>(link.droppedAdcBlocks));
+            setRunStatistic(QStringLiteral("commands_failed"), static_cast<qulonglong>(worker->commandFailures));
+            setRunStatistic(QStringLiteral("link_errors"), static_cast<qulonglong>(linkErrorCount(link)));
+            setRunStatistic(QStringLiteral("messages_lost"), static_cast<qulonglong>(link.lostFrames));
+            if (clock.estimate.has_value()) {
+                setRunStatistic(QStringLiteral("clock_jitter_us"), clock.estimate->jitterUs);
+                if (clock.estimate->driftPpm.has_value())
+                    setRunStatistic(QStringLiteral("clock_drift_ppm"), *clock.estimate->driftPpm);
+            }
+            if (clock.bestRttUs.has_value())
+                setRunStatistic(QStringLiteral("clock_best_rtt_us"), static_cast<qlonglong>(*clock.bestRttUs));
+            setRunStatistic(QStringLiteral("clock_pings_accepted"), static_cast<qulonglong>(clock.accepted));
+            setRunStatistic(QStringLiteral("clock_pings_rejected"), static_cast<qulonglong>(clock.rejected));
+
+            // keep an error message on display, otherwise sum the run up
+            if (state() != ModuleState::ERROR && worker->started) {
+                QString summary = QStringLiteral("Stopped: %1 events").arg(worker->eventCount);
+                if (worker->adcMask != 0)
+                    summary += QStringLiteral(", %1 analog blocks").arg(worker->blockCount);
+                const bool problems = link.lostDigitalEvents > 0 || worker->inputPauses > 0 || link.droppedAdcBlocks > 0
+                                      || worker->commandFailures > 0 || linkErrorCount(link) > 0 || link.lostFrames > 0;
+                if (problems)
+                    summary += QStringLiteral(" (with problems, see the log)");
+                setStatusMessage(summary);
+            } else if (state() != ModuleState::ERROR) {
+                setStatusMessage(QStringLiteral("Stopped before the run started"));
+            }
+        }
+
         m_dlg->setRunning(false);
-        statusMessage(QStringLiteral("Stopped."));
+        AbstractModule::stop();
     }
 
     void serializeSettings(const QString &, QVariantHash &settings, QByteArray &) override
@@ -436,522 +1118,6 @@ public:
     {
         m_dlg->deserialize(settings);
         return true;
-    }
-
-private:
-    /**
-     * Open the device, identify it and apply the pin configuration.
-     */
-    bool setupDevice(QString *error)
-    {
-        const weft_msg_reset resetMsg{WEFT_RESET_MAGIC};
-        const auto path = WeftDevice::findDevicePath(m_cfg.deviceSerial, m_cfg.devicePath);
-        if (path.isEmpty()) {
-            *error = QStringLiteral("The Weft board \"%1\" is not connected.")
-                         .arg(m_cfg.deviceSerial.isEmpty() ? m_cfg.devicePath : m_cfg.deviceSerial);
-            return false;
-        }
-
-        // a freshly plugged-in board may be probed by ModemManager for a moment
-        // (m_running is only set once the run starts, so it must not gate this pre-start setup)
-        bool opened = false;
-        for (int attempt = 0; attempt < 10; attempt++) {
-            if (m_dev.open(path, error)) {
-                opened = true;
-                break;
-            }
-            QThread::msleep(200);
-        }
-        if (!opened)
-            return false;
-
-        // the board may still hold state from a previous session; reset first (with retries,
-        // in case stale bytes have to be flushed out of the link)
-        bool resetOk = false;
-        for (int attempt = 0; attempt < 4 && !resetOk; attempt++)
-            resetOk = m_dev.requestAck(WEFT_MSG_RESET, &resetMsg, sizeof(resetMsg), 300, error);
-        if (!resetOk) {
-            *error = QStringLiteral("The board at %1 does not answer: %2. Is the Weft firmware installed?")
-                         .arg(path, *error);
-            return false;
-        }
-
-        const auto identReply = m_dev.request(WEFT_MSG_IDENT_REQ, nullptr, 0, {WEFT_MSG_IDENT_REPLY}, 1000, error);
-        weft_msg_ident_reply ident;
-        if (!identReply.has_value() || !identReply->as(ident)) {
-            *error = QStringLiteral("The board did not identify itself: %1").arg(*error);
-            return false;
-        }
-        if (ident.proto_major != WEFT_PROTO_VERSION_MAJOR) {
-            *error = QStringLiteral(
-                         "The board speaks Weft protocol version %1, but this module needs version %2. "
-                         "Please update the firmware or Syntalos.")
-                         .arg(ident.proto_major)
-                         .arg(WEFT_PROTO_VERSION_MAJOR);
-            return false;
-        }
-        const char *chipName = ident.chip == WEFT_CHIP_RP2040    ? "RP2040"
-                               : ident.chip == WEFT_CHIP_RP2350A ? "RP2350A"
-                               : ident.chip == WEFT_CHIP_RP2350B ? "RP2350B"
-                                                                 : "unknown chip";
-        LOG_INFO(
-            m_log,
-            "Connected to Weft board at {} ({}, firmware {}.{}.{}, {} GPIOs)",
-            path.toStdString(),
-            chipName,
-            ident.fw_major,
-            ident.fw_minor,
-            ident.fw_patch,
-            ident.gpio_count);
-        statusMessage(QStringLiteral("Connected (%1, firmware %2.%3.%4)")
-                          .arg(chipName)
-                          .arg(ident.fw_major)
-                          .arg(ident.fw_minor)
-                          .arg(ident.fw_patch));
-
-        // configure pins
-        for (const auto &pc : m_cfg.pins) {
-            if (pc.mode == WEFT_PIN_UNUSED || pc.mode == WEFT_PIN_AIN)
-                continue;
-            weft_msg_set_pin_mode m{};
-            m.pin = static_cast<uint8_t>(pc.gpio);
-            m.mode = static_cast<uint8_t>(pc.mode);
-            if (isInputMode(pc.mode)) {
-                m.flags = edgeFlags(pc.edges);
-                if (m_cfg.reportInitialState)
-                    m.flags |= WEFT_PINF_REPORT_INITIAL;
-                m.param = pc.debounceUs;
-            } else if (pc.mode == WEFT_PIN_PWM) {
-                m.param = m_cfg.pwmFreqHz;
-            }
-            if (!m_dev.requestAck(WEFT_MSG_SET_PIN_MODE, &m, sizeof(m), 500, error)) {
-                *error = QStringLiteral("Unable to configure GPIO %1: %2").arg(pc.gpio).arg(*error);
-                return false;
-            }
-        }
-
-        // configure analog acquisition
-        if (m_adcNchan > 0) {
-            weft_msg_set_adc a{};
-            a.channel_mask = m_adcMask;
-            a.block_samples = 0; // let the firmware pick ~10 ms blocks
-            a.period_ns = static_cast<uint32_t>(std::lround(1e9 / m_cfg.adcRateHz));
-            if (!m_dev.requestAck(WEFT_MSG_SET_ADC, &a, sizeof(a), 500, error)) {
-                *error = QStringLiteral("Unable to configure analog inputs: %1").arg(*error);
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    static bool isInputMode(int mode)
-    {
-        return mode == WEFT_PIN_DIN || mode == WEFT_PIN_DIN_PULLUP || mode == WEFT_PIN_DIN_PULLDOWN;
-    }
-
-    static uint8_t edgeFlags(WeftEdgeReport edges)
-    {
-        switch (edges) {
-        case WeftEdgeReport::RISING:
-            return WEFT_PINF_REPORT_RISING;
-        case WeftEdgeReport::FALLING:
-            return WEFT_PINF_REPORT_FALLING;
-        default:
-            return WEFT_PINF_REPORT_RISING | WEFT_PINF_REPORT_FALLING;
-        }
-    }
-
-    static void armTimer(int fd, int intervalMs)
-    {
-        struct itimerspec its{};
-        its.it_interval.tv_sec = intervalMs / 1000;
-        its.it_interval.tv_nsec = static_cast<long>(intervalMs % 1000) * 1000000L;
-        its.it_value = its.it_interval;
-        timerfd_settime(fd, 0, &its, nullptr);
-    }
-
-    /**
-     * A short burst of ping/pong exchanges before the run starts, to seed the offset estimate.
-     */
-    void preliminaryPingBurst()
-    {
-        QString error;
-        for (int i = 0; i < 48; i++) {
-            const int64_t t1 = absUsNow();
-            weft_msg_ping ping{static_cast<uint64_t>(t1)};
-            const auto reply = m_dev.request(WEFT_MSG_PING, &ping, sizeof(ping), {WEFT_MSG_PONG}, 100, &error);
-            const int64_t t4 = absUsNow();
-            weft_msg_pong pong;
-            if (!reply.has_value() || !reply->as(pong))
-                continue;
-            m_pingFilter.addExchange(t1, t4, static_cast<int64_t>(pong.t_rx_us), static_cast<int64_t>(pong.t_tx_us));
-            QThread::usleep(1500);
-        }
-        if (m_pingFilter.hasEstimate())
-            LOG_DEBUG(
-                m_log,
-                "Preliminary clock offset: {} µs (best RTT {} µs)",
-                m_pingFilter.offsetUs(),
-                m_pingFilter.minRttUs());
-        else
-            LOG_WARNING(m_log, "Unable to estimate the clock offset to the board before the run started");
-    }
-
-    void sendPing()
-    {
-        const int64_t t1 = absUsNow();
-        weft_msg_ping ping{static_cast<uint64_t>(t1)};
-        QString error;
-        if (!m_dev.send(WEFT_MSG_PING, m_dev.nextSeq(), &ping, sizeof(ping), &error) && !error.isEmpty())
-            LOG_WARNING(m_log, "Unable to send ping: {}", error.toStdString());
-    }
-
-    /**
-     * Convert a device timestamp (µs since board boot) to master time.
-     */
-    microseconds_t toMaster(uint64_t tDevUs) const
-    {
-        const int64_t tDev = static_cast<int64_t>(tDevUs);
-        int64_t result;
-        if (m_clockSync->isCalibrated())
-            result = tDev - m_clockSync->expectedOffsetToMaster().count()
-                     - m_clockSync->clockCorrectionOffset().count();
-        else
-            result = tDev - m_pingFilter.offsetUs() - m_startAbsUs;
-        return microseconds_t(result < 0 ? 0 : result);
-    }
-
-    void handleFrame(const WeftFrame &f, int64_t t4Abs)
-    {
-        switch (f.type) {
-        case WEFT_MSG_PONG: {
-            weft_msg_pong pong;
-            if (!f.as(pong))
-                return;
-            const auto sample = m_pingFilter.addExchange(
-                static_cast<int64_t>(pong.t1_host_us),
-                t4Abs,
-                static_cast<int64_t>(pong.t_rx_us),
-                static_cast<int64_t>(pong.t_tx_us));
-            if (sample.has_value() && m_started) {
-                microseconds_t master(sample->hostMidUs - m_startAbsUs);
-                if (master.count() >= 0)
-                    m_clockSync->processTimestamp(master, microseconds_t(sample->devMidUs));
-            }
-            return;
-        }
-
-        case WEFT_MSG_DIGITAL_EVENT: {
-            weft_msg_digital_event ev;
-            if (!f.as(ev))
-                return;
-            LineReading r;
-            r.lineId = ev.pin;
-            r.value = ev.level;
-            r.time = toMaster(ev.t_us);
-            m_evOut->push(r);
-            m_eventCount++;
-            return;
-        }
-
-        case WEFT_MSG_ADC_BLOCK:
-            handleAdcBlock(f);
-            return;
-
-        case WEFT_MSG_ADC_ONCE: {
-            weft_msg_adc_once a;
-            if (!f.as(a))
-                return;
-            LineReading r;
-            r.lineId = static_cast<uint16_t>(m_cfg.adcBasePin + a.channel);
-            r.value = a.value;
-            r.time = toMaster(a.t_us);
-            m_evOut->push(r);
-            return;
-        }
-
-        case WEFT_MSG_ACK: {
-            m_pending[f.seq].valid = false;
-            return;
-        }
-
-        case WEFT_MSG_NACK: {
-            weft_msg_nack nack;
-            if (!f.as(nack))
-                return;
-            const auto &req = m_pending[f.seq];
-            if (req.valid && req.type == nack.req_type) {
-                LOG_WARNING(
-                    m_log,
-                    "Board rejected {} for line {}: {}",
-                    WeftDevice::typeName(nack.req_type).toStdString(),
-                    req.lineId,
-                    WeftDevice::errorName(nack.error).toStdString());
-            } else {
-                LOG_WARNING(
-                    m_log,
-                    "Board rejected {}: {}",
-                    WeftDevice::typeName(nack.req_type).toStdString(),
-                    WeftDevice::errorName(nack.error).toStdString());
-            }
-            m_pending[f.seq].valid = false;
-            return;
-        }
-
-        case WEFT_MSG_EVENT_OVERFLOW: {
-            weft_msg_event_overflow ov;
-            if (f.as(ov)) {
-                m_lostEvents += ov.lost_count;
-                LOG_WARNING(
-                    m_log,
-                    "The board lost {} digital events (input edge rate too high)",
-                    static_cast<unsigned>(ov.lost_count));
-            }
-            return;
-        }
-
-        case WEFT_MSG_LOG: {
-            if (f.payload.size() < sizeof(weft_msg_log_hdr))
-                return;
-            const std::string text(
-                reinterpret_cast<const char *>(f.payload.data() + sizeof(weft_msg_log_hdr)),
-                f.payload.size() - sizeof(weft_msg_log_hdr));
-            if (f.payload[0] >= WEFT_LOG_WARNING)
-                LOG_WARNING(m_log, "Board: {}", text);
-            else
-                LOG_INFO(m_log, "Board: {}", text);
-            return;
-        }
-
-        default:
-            LOG_DEBUG(m_log, "Ignoring unexpected message {} from board", WeftDevice::typeName(f.type).toStdString());
-            return;
-        }
-    }
-
-    void handleAdcBlock(const WeftFrame &f)
-    {
-        weft_msg_adc_block_hdr hdr;
-        if (!f.as(hdr))
-            return;
-        const size_t expectedSize = sizeof(hdr) + static_cast<size_t>(hdr.sample_count) * sizeof(uint16_t);
-        if (f.payload.size() < expectedSize || hdr.sample_count == 0)
-            return;
-        const int nchan = __builtin_popcount(hdr.channel_mask);
-        if (nchan == 0 || hdr.sample_count % nchan != 0)
-            return;
-        if (hdr.channel_mask != m_adcMask || nchan != m_adcNchan) {
-            if (!m_warnedAdcMask) {
-                m_warnedAdcMask = true;
-                LOG_WARNING(
-                    m_log,
-                    "Received analog data for unexpected channel set 0x{:x}",
-                    static_cast<unsigned>(hdr.channel_mask));
-            }
-            return;
-        }
-        const size_t rows = hdr.sample_count / nchan;
-        const uint16_t *samples = reinterpret_cast<const uint16_t *>(f.payload.data() + sizeof(hdr));
-        const double periodUs = hdr.period_ns / 1000.0;
-
-        SignalBlockU16 block(static_cast<uint>(rows), static_cast<uint>(nchan));
-        for (size_t r = 0; r < rows; r++) {
-            const uint64_t tDev = hdr.t_first_us + static_cast<uint64_t>(std::llround(r * periodUs));
-            const auto tMaster = toMaster(tDev);
-            block.timestamps(static_cast<Eigen::Index>(r)) = static_cast<uint64_t>(tMaster.count());
-            for (int c = 0; c < nchan; c++) {
-                uint16_t v;
-                memcpy(&v, &samples[r * nchan + c], sizeof(v));
-                block.data(static_cast<Eigen::Index>(r), c) = v;
-            }
-
-            // decimated analog readings as events
-            for (auto &st : m_analogEvents) {
-                const double tDevD = static_cast<double>(tDev);
-                if (st.started && tDevD < st.nextDevUs)
-                    continue;
-                LineReading lr;
-                lr.lineId = static_cast<uint16_t>(st.gpio);
-                lr.value = block.data(static_cast<Eigen::Index>(r), st.column);
-                lr.time = tMaster;
-                m_evOut->push(lr);
-                if (!st.started) {
-                    st.started = true;
-                    st.nextDevUs = tDevD + st.periodUs;
-                } else {
-                    while (st.nextDevUs <= tDevD)
-                        st.nextDevUs += st.periodUs;
-                }
-            }
-        }
-        m_anOut->push(std::move(block));
-        m_blockCount++;
-
-        if (hdr.dropped_blocks > 0) {
-            m_droppedBlocks += hdr.dropped_blocks;
-            LOG_WARNING(
-                m_log,
-                "The board dropped {} analog data block(s); the host did not keep up",
-                static_cast<unsigned>(hdr.dropped_blocks));
-        }
-    }
-
-    void trackRequest(uint8_t seq, uint8_t type, uint16_t lineId)
-    {
-        m_pending[seq] = PendingRequest{type, lineId, true};
-    }
-
-    void sendCommand(uint8_t type, const void *payload, uint16_t len, uint16_t lineId)
-    {
-        const uint8_t seq = m_dev.nextSeq();
-        trackRequest(seq, type, lineId);
-        QString error;
-        if (!m_dev.send(type, seq, payload, len, &error) && !error.isEmpty())
-            LOG_WARNING(
-                m_log,
-                "Unable to send {} for line {}: {}",
-                WeftDevice::typeName(type).toStdString(),
-                lineId,
-                error.toStdString());
-    }
-
-    uint32_t debounceForPin(int gpio) const
-    {
-        for (const auto &pc : m_cfg.pins) {
-            if (pc.gpio == gpio)
-                return pc.debounceUs;
-        }
-        return 0;
-    }
-
-    void processLineCommand(const LineCommand &cmd)
-    {
-        const uint8_t pin = static_cast<uint8_t>(cmd.lineId);
-
-        switch (cmd.kind) {
-        case LineCommandKind::SET_MODE: {
-            weft_msg_set_pin_mode m{};
-            m.pin = pin;
-            if (cmd.flags.hasFlag(LineModeFlag::IS_OUTPUT)) {
-                if (cmd.flags.hasFlag(LineModeFlag::ANALOG)) {
-                    m.mode = WEFT_PIN_PWM;
-                    m.param = m_cfg.pwmFreqHz;
-                } else {
-                    m.mode = WEFT_PIN_DOUT;
-                }
-            } else if (cmd.flags.hasFlag(LineModeFlag::IS_INPUT)) {
-                if (cmd.flags.hasFlag(LineModeFlag::ANALOG)) {
-                    LOG_WARNING(
-                        m_log,
-                        "Analog input on GPIO {} requested at runtime; analog inputs must be configured in the module "
-                        "settings before the run starts",
-                        pin);
-                    return;
-                }
-                if (cmd.flags.hasFlag(LineModeFlag::PULL_UP))
-                    m.mode = WEFT_PIN_DIN_PULLUP;
-                else if (cmd.flags.hasFlag(LineModeFlag::PULL_DOWN))
-                    m.mode = WEFT_PIN_DIN_PULLDOWN;
-                else
-                    m.mode = WEFT_PIN_DIN;
-                m.flags = WEFT_PINF_REPORT_RISING | WEFT_PINF_REPORT_FALLING;
-                if (m_cfg.reportInitialState)
-                    m.flags |= WEFT_PINF_REPORT_INITIAL;
-                m.param = debounceForPin(pin);
-            } else {
-                LOG_WARNING(m_log, "SET_MODE for GPIO {} specifies neither input nor output; ignored", pin);
-                return;
-            }
-            sendCommand(WEFT_MSG_SET_PIN_MODE, &m, sizeof(m), cmd.lineId);
-            return;
-        }
-
-        case LineCommandKind::WRITE_DIGITAL: {
-            weft_msg_write_digital m{};
-            m.pin = pin;
-            m.level = cmd.value ? 1 : 0;
-            sendCommand(WEFT_MSG_WRITE_DIGITAL, &m, sizeof(m), cmd.lineId);
-            return;
-        }
-
-        case LineCommandKind::WRITE_ANALOG: {
-            weft_msg_write_pwm m{};
-            m.pin = pin;
-            m.duty = static_cast<uint16_t>(std::min<uint32_t>(cmd.value, 65535));
-            m.freq_hz = 0;
-            sendCommand(WEFT_MSG_WRITE_PWM, &m, sizeof(m), cmd.lineId);
-            return;
-        }
-
-        case LineCommandKind::WRITE_DIGITAL_PULSE: {
-            weft_msg_pulse_digital m{};
-            m.pin = pin;
-            m.level = cmd.value ? 1 : 0;
-            m.duration_us = static_cast<uint32_t>(pulseDuration(cmd));
-            sendCommand(WEFT_MSG_PULSE_DIGITAL, &m, sizeof(m), cmd.lineId);
-            return;
-        }
-
-        case LineCommandKind::WRITE_ANALOG_PULSE: {
-            weft_msg_pulse_pwm m{};
-            m.pin = pin;
-            m.duty = static_cast<uint16_t>(std::min<uint32_t>(cmd.value, 65535));
-            m.duration_us = static_cast<uint32_t>(pulseDuration(cmd));
-            sendCommand(WEFT_MSG_PULSE_PWM, &m, sizeof(m), cmd.lineId);
-            return;
-        }
-
-        case LineCommandKind::CUSTOM: {
-            const std::string what(cmd.extra.begin(), cmd.extra.end());
-            if (what == "read-analog") {
-                const int channel = static_cast<int>(cmd.lineId) - m_cfg.adcBasePin;
-                if (channel < 0 || channel > 15) {
-                    LOG_WARNING(m_log, "GPIO {} has no ADC channel; cannot read analog value", cmd.lineId);
-                    return;
-                }
-                const weft_msg_read_analog_once m{static_cast<uint8_t>(channel)};
-                sendCommand(WEFT_MSG_READ_ANALOG_ONCE, &m, sizeof(m), cmd.lineId);
-            } else if (what == "read-digital") {
-                const weft_msg_read_digital_once m{pin};
-                sendCommand(WEFT_MSG_READ_DIGITAL_ONCE, &m, sizeof(m), cmd.lineId);
-            } else {
-                LOG_WARNING(m_log, "Unknown custom line command \"{}\" ignored", what);
-            }
-            return;
-        }
-
-        default:
-            LOG_WARNING(m_log, "Unsupported line command kind {} ignored", static_cast<int>(cmd.kind));
-            return;
-        }
-    }
-
-    static int64_t pulseDuration(const LineCommand &cmd)
-    {
-        int64_t us = cmd.duration.count();
-        if (us <= 0)
-            us = DEFAULT_PULSE_US;
-        if (us > MAX_PULSE_US)
-            us = MAX_PULSE_US;
-        return us;
-    }
-
-    void updateStatus()
-    {
-        QString sync;
-        if (m_clockSync->isCalibrated())
-            sync = QStringLiteral("synced, RTT %1 µs").arg(m_pingFilter.minRttUs());
-        else
-            sync = QStringLiteral("calibrating clock");
-        QString msg = QStringLiteral("%1 events").arg(m_eventCount);
-        if (m_adcNchan > 0)
-            msg += QStringLiteral(", %1 analog blocks").arg(m_blockCount);
-        if (m_lostEvents > 0)
-            msg += QStringLiteral(", %1 events lost").arg(m_lostEvents);
-        if (m_droppedBlocks > 0)
-            msg += QStringLiteral(", %1 blocks dropped").arg(m_droppedBlocks);
-        statusMessage(QStringLiteral("%1 (%2)").arg(msg, sync));
     }
 };
 
@@ -979,7 +1145,7 @@ ModuleCategories WeftIOModuleInfo::categories() const
 
 AbstractModule *WeftIOModuleInfo::createModule(QObject *parent)
 {
-    return new WeftIOModule(parent);
+    return new WeftIOModule(this, parent);
 }
 
 #include "weftiomodule.moc"

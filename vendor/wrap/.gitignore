@@ -1,5 +1,6 @@
 mimalloc/
 quill-*/
+weft
 winpos-qt/
 packagecache/
 .wraplock

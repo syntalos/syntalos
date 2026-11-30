@@ -199,24 +199,6 @@ test('sy-test-metavalue',
 )
 
 #
-# Weft protocol codec & clock sync helper
-#
-test_weft_moc_src = ['test-weft-protocol.cpp']
-test_weft_moc = qt.compile_moc(sources: test_weft_moc_src)
-test_weft_exe = executable('test-weft-protocol',
-    [test_weft_moc_src, test_weft_moc, '../modules/weft-io/weftclocksync.cpp'],
-    include_directories: [include_directories('../modules/weft-io')],
-    dependencies: [syntalos_fabric_dep,
-                   weft_proto_dep,
-                   qt_test_dep]
-)
-test('sy-test-weft-protocol',
-    test_weft_exe,
-    env: test_env,
-    is_parallel: true,
-)
-
-#
 # TSync file verification
 #
 test_tsyncfile_moc_src = ['test-tsyncfile.cpp']

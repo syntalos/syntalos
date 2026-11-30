@@ -1,0 +1,289 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>WeftSettingsDialog</class>
+ <widget class="QDialog" name="WeftSettingsDialog">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>682</width>
+    <height>824</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>Weft IO Settings</string>
+  </property>
+  <layout class="QVBoxLayout" name="mainLayout" stretch="0,1,0,0">
+   <item>
+    <widget class="QGroupBox" name="deviceGroup">
+     <property name="title">
+      <string>Device</string>
+     </property>
+     <layout class="QVBoxLayout" name="deviceLayout">
+      <item>
+       <layout class="QHBoxLayout" name="deviceRowLayout">
+        <item>
+         <widget class="QComboBox" name="deviceCombo">
+          <property name="sizePolicy">
+           <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+            <horstretch>0</horstretch>
+            <verstretch>0</verstretch>
+           </sizepolicy>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="refreshButton">
+          <property name="toolTip">
+           <string>Rescan for Weft boards</string>
+          </property>
+          <property name="icon">
+           <iconset theme="view-refresh"/>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="identifyButton">
+          <property name="toolTip">
+           <string>Ask the selected board for its firmware version and pin layout, and set up the pin table for it</string>
+          </property>
+          <property name="text">
+           <string>Identify</string>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </item>
+      <item>
+       <widget class="QLabel" name="deviceInfoLabel">
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+        <property name="textInteractionFlags">
+         <set>Qt::TextInteractionFlag::TextSelectableByMouse</set>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QLabel" name="layoutWarnLabel">
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <widget class="QGroupBox" name="pinGroup">
+     <property name="title">
+      <string>Pins</string>
+     </property>
+     <layout class="QVBoxLayout" name="pinLayout">
+      <item>
+       <widget class="QTableWidget" name="pinTable">
+        <property name="minimumSize">
+         <size>
+          <width>0</width>
+          <height>320</height>
+         </size>
+        </property>
+        <property name="selectionMode">
+         <enum>QAbstractItemView::SelectionMode::NoSelection</enum>
+        </property>
+        <attribute name="verticalHeaderVisible">
+         <bool>false</bool>
+        </attribute>
+        <column>
+         <property name="text">
+          <string>GPIO</string>
+         </property>
+        </column>
+        <column>
+         <property name="text">
+          <string>Mode</string>
+         </property>
+        </column>
+        <column>
+         <property name="text">
+          <string>Debounce (µs)</string>
+         </property>
+        </column>
+        <column>
+         <property name="text">
+          <string>Report</string>
+         </property>
+        </column>
+        <column>
+         <property name="text">
+          <string>Readings (Hz)</string>
+         </property>
+        </column>
+        <column>
+         <property name="text">
+          <string>Label</string>
+         </property>
+        </column>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <widget class="QGroupBox" name="acquisitionGroup">
+     <property name="title">
+      <string>Acquisition</string>
+     </property>
+     <layout class="QFormLayout" name="acquisitionLayout">
+      <item row="0" column="0">
+       <widget class="QLabel" name="adcRateLabel">
+        <property name="text">
+         <string>Analog sampling rate (per channel):</string>
+        </property>
+        <property name="buddy">
+         <cstring>adcRateSpin</cstring>
+        </property>
+       </widget>
+      </item>
+      <item row="0" column="1">
+       <widget class="QDoubleSpinBox" name="adcRateSpin">
+        <property name="suffix">
+         <string> Hz</string>
+        </property>
+        <property name="decimals">
+         <number>2</number>
+        </property>
+       </widget>
+      </item>
+      <item row="1" column="0">
+       <widget class="QLabel" name="adcBlockLabel">
+        <property name="text">
+         <string>Analog block length:</string>
+        </property>
+        <property name="buddy">
+         <cstring>adcBlockSpin</cstring>
+        </property>
+       </widget>
+      </item>
+      <item row="1" column="1">
+       <widget class="QDoubleSpinBox" name="adcBlockSpin">
+        <property name="toolTip">
+         <string>The board sends analog samples in blocks of this length. Short blocks arrive with less delay, but cost more USB bandwidth; the board limits the length to what it can buffer.</string>
+        </property>
+        <property name="specialValueText">
+         <string>automatic (about 10 ms)</string>
+        </property>
+        <property name="suffix">
+         <string> ms</string>
+        </property>
+        <property name="decimals">
+         <number>1</number>
+        </property>
+        <property name="maximum">
+         <double>1000.000000000000000</double>
+        </property>
+        <property name="singleStep">
+         <double>1.000000000000000</double>
+        </property>
+       </widget>
+      </item>
+      <item row="2" column="1">
+       <widget class="QLabel" name="adcHintLabel">
+        <property name="sizePolicy">
+         <sizepolicy hsizetype="Preferred" vsizetype="Minimum">
+          <horstretch>0</horstretch>
+          <verstretch>0</verstretch>
+         </sizepolicy>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item row="3" column="0">
+       <widget class="QLabel" name="pwmFreqLabel">
+        <property name="text">
+         <string>PWM frequency:</string>
+        </property>
+        <property name="buddy">
+         <cstring>pwmFreqSpin</cstring>
+        </property>
+       </widget>
+      </item>
+      <item row="3" column="1">
+       <widget class="QSpinBox" name="pwmFreqSpin">
+        <property name="suffix">
+         <string> Hz</string>
+        </property>
+       </widget>
+      </item>
+      <item row="4" column="1">
+       <widget class="QLabel" name="pwmHintLabel">
+        <property name="sizePolicy">
+         <sizepolicy hsizetype="Preferred" vsizetype="Minimum">
+          <horstretch>0</horstretch>
+          <verstretch>0</verstretch>
+         </sizepolicy>
+        </property>
+        <property name="text">
+         <string>Shared by all PWM outputs. The board rounds it to the closest frequency it can generate, and has fewer duty steps at high frequencies.</string>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item row="5" column="0">
+       <widget class="QLabel" name="pingIntervalLabel">
+        <property name="text">
+         <string>Clock sync interval:</string>
+        </property>
+        <property name="buddy">
+         <cstring>pingIntervalSpin</cstring>
+        </property>
+       </widget>
+      </item>
+      <item row="5" column="1">
+       <widget class="QSpinBox" name="pingIntervalSpin">
+        <property name="toolTip">
+         <string>How often the clock offset between board and computer is measured</string>
+        </property>
+        <property name="suffix">
+         <string> ms</string>
+        </property>
+        <property name="minimum">
+         <number>20</number>
+        </property>
+        <property name="maximum">
+         <number>5000</number>
+        </property>
+        <property name="value">
+         <number>100</number>
+        </property>
+       </widget>
+      </item>
+      <item row="6" column="1">
+       <widget class="QCheckBox" name="reportInitialCheck">
+        <property name="text">
+         <string>Report the initial level of digital inputs at run start</string>
+        </property>
+        <property name="checked">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <widget class="QDialogButtonBox" name="buttonBox">
+     <property name="standardButtons">
+      <set>QDialogButtonBox::StandardButton::Close</set>
+     </property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

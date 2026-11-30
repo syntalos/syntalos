@@ -23,37 +23,34 @@
 #include <QList>
 #include <QVariantHash>
 #include <cstdint>
+#include <optional>
+#include <vector>
+#include <weft/weft.h>
 
-class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
-class QLabel;
-class QPushButton;
 class QSpinBox;
-class QTableWidget;
+class QTableWidgetItem;
+
+namespace Ui
+{
+class WeftSettingsDialog;
+}
 
 namespace Syntalos
 {
-
-/**
- * @brief Which edges of a digital input are reported.
- */
-enum class WeftEdgeReport {
-    BOTH = 0,
-    RISING = 1,
-    FALLING = 2
-};
 
 /**
  * @brief Configuration of a single GPIO pin.
  */
 struct WeftPinConfig {
     int gpio{0};
-    int mode{0}; /// weft_pin_mode
+    weft::PinMode mode{weft::PinMode::Unused};
     uint32_t debounceUs{0};
-    WeftEdgeReport edges{WeftEdgeReport::BOTH};
-    double eventsHz{0}; /// analog inputs: additionally emit decimated readings as events (0 = off)
-    QString label;
+    weft::Edges edges{weft::Edges::Both};
+    /// analog inputs: also emit single readings at this rate on the "Analog Readings" port (0 = off)
+    double readingsHz{0};
+    QString label{};
 };
 
 /**
@@ -62,25 +59,48 @@ struct WeftPinConfig {
 struct WeftRunConfig {
     QString deviceSerial;
     QString devicePath;
-    QList<WeftPinConfig> pins;
-    int adcBasePin{26}; /// GPIO number of ADC channel 0 on the configured board
+    QList<WeftPinConfig> pins; ///< configured pins only, ascending GPIO
+    weft::BoardInfo board;     ///< the board layout the pins were configured for
     double adcRateHz{1000};
+    double adcBlockMs{0}; ///< length of an analog data block, 0 = chosen by the board
     uint32_t pwmFreqHz{1000};
     int pingIntervalMs{100};
     bool reportInitialState{true};
+
+    const WeftPinConfig *pin(int gpio) const;
+
+    /** ADC channels of the analog inputs. */
+    uint16_t adcChannelMask() const;
+
+    /** True if an analog input emits single readings as well. */
+    bool hasAnalogReadings() const;
+
+    /** The request that sets a pin up as @p pc says. */
+    weft::CmdSetPinMode pinModeRequest(const WeftPinConfig &pc) const;
+
+    /** The requests that set the board up for this configuration. */
+    weft::BoardConfig boardConfig() const;
 };
 
 /**
- * @brief Board capabilities, as reported by the firmware or assumed by default.
+ * @brief A serial port that belongs to a Weft board.
  */
-struct WeftBoardInfo {
-    int gpioCount{30};
-    int adcBasePin{26};
-    int adcChannelCount{4}; /// external ADC channels
-    uint64_t reservedPinMask{(1ull << 23) | (1ull << 24) | (1ull << 29)};
-    int ledPin{25};
-    QString description;
+struct WeftPortInfo {
+    QString path;
+    QString serial;
 };
+
+/** All connected Weft boards. */
+std::vector<WeftPortInfo> availableWeftDevices();
+
+/** Find the device path of a Weft board, by its USB serial number first, then by a stored path. */
+QString findWeftDevicePath(const QString &serial, const QString &fallbackPath);
+
+/** A short description of a board, like "RP2040 board "pico" with 30 GPIOs". */
+QString weftBoardSummary(const weft::BoardInfo &info);
+
+/** True if two boards have the same pin layout, so a pin configuration works on both. */
+bool weftSameLayout(const weft::BoardInfo &a, const weft::BoardInfo &b);
 
 class WeftSettingsDialog : public QDialog
 {
@@ -97,37 +117,55 @@ public:
     QVariantHash serialize() const;
     void deserialize(const QVariantHash &settings);
 
-    /** Update the pin table with information reported by a board. */
-    void applyBoardInfo(const WeftBoardInfo &info);
+    /**
+     * Update the pin table with what a board reported about itself. The layout is remembered
+     * together with the board's serial number.
+     */
+    void applyBoardInfo(const weft::BoardInfo &info);
+
+    /** A line command changed the mode of a pin during the run; the table follows. */
+    void applyRuntimePinMode(int gpio, weft::PinMode mode);
+
+signals:
+    /** The pin configuration changed, e.g. which pins are analog inputs. */
+    void pinsChanged();
 
 private slots:
-    void identifyDevice();
     void openDocumentation();
 
 private:
-    void buildUi();
+    /// the widgets of a row of the pin table
+    struct PinRow {
+        QComboBox *mode;
+        QSpinBox *debounce;
+        QComboBox *edges;
+        QDoubleSpinBox *readings;
+        QTableWidgetItem *label;
+    };
+
     void rebuildPinTable();
+    std::optional<PinRow> pinRow(int row) const;
     void updateRowState(int row);
-    bool pinIsReserved(int gpio) const;
-    bool pinIsAdc(int gpio) const;
-    QList<WeftPinConfig> pinConfigs() const;
+    void updateBoardLimits();
+    void updateAdcHint();
+    void notifyPinsChanged();
+    void updateDeviceList();
+    void updateDeviceInfo();
+    void identifyUnknownBoard();
+    void identifyBoard(bool reportErrors);
+    QList<WeftPinConfig> pinConfigs(bool includeUnused = false) const;
     void setPinConfigs(const QList<WeftPinConfig> &pins);
 
-    QComboBox *m_deviceCombo{nullptr};
-    QPushButton *m_refreshBtn{nullptr};
-    QPushButton *m_identifyBtn{nullptr};
-    QLabel *m_deviceInfoLabel{nullptr};
-    QTableWidget *m_pinTable{nullptr};
-    QDoubleSpinBox *m_adcRateSpin{nullptr};
-    QSpinBox *m_pwmFreqSpin{nullptr};
-    QSpinBox *m_pingIntervalSpin{nullptr};
-    QCheckBox *m_reportInitialCheck{nullptr};
-    QLabel *m_adcHintLabel{nullptr};
+    Ui::WeftSettingsDialog *ui;
 
-    WeftBoardInfo m_board;
+    weft::BoardInfo m_board;
+    QString m_layoutSerial; /// serial of the board m_board was reported by, empty if assumed
+    QString m_boardDescription;
     QString m_selectedSerial;
     QString m_selectedPath;
+    bool m_running{false};
     bool m_updatingTable{false};
+    bool m_updatingDevices{false};
 };
 
 } // namespace Syntalos

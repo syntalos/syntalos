@@ -1,17 +1,10 @@
 # Build definitions for module: weft-io
 
-# Wire protocol & framing codec, vendored from the Pico firmware repository
-# (https://github.com/syntalos/weft, see protocol/README.md)
-weft_proto_dir = 'protocol'
-weft_proto_dep = declare_dependency(
-    include_directories: include_directories(weft_proto_dir),
-    sources: files(weft_proto_dir / 'weft_frame.c'),
-)
+# Host library for Weft boards, from the Weft repository (https://github.com/syntalos/weft)
+weft_dep = dependency('weft', fallback: ['weft', 'weft_dep'])
 
 module_hdr = [
     'weftiomodule.h',
-    'weftdevice.h',
-    'weftclocksync.h',
 ]
 module_moc_hdr = [
     'weftsettingsdialog.h',
@@ -19,15 +12,14 @@ module_moc_hdr = [
 
 module_src = [
     'weftsettingsdialog.cpp',
-    'weftdevice.cpp',
-    'weftclocksync.cpp',
 ]
 module_moc_src = [
     'weftiomodule.cpp'
 ]
+module_ui = ['weftsettingsdialog.ui']
 
 qt_serialport_dep = dependency('qt6', modules: ['SerialPort'])
-module_deps = [qt_serialport_dep, weft_proto_dep]
+module_deps = [qt_serialport_dep, weft_dep]
 
 module_data = [
     'weft-io.svg',
