@@ -198,6 +198,9 @@ bool PyWorker::loadPythonScript(const std::string &script, const fs::path &wdir)
     py::globals().clear();
     m_scriptLoaded = false;
 
+    // the script is the main program, Python's code (e.g. the warnings filters) relies on that name
+    py::globals()["__name__"] = "__main__";
+
     if (!wdir.empty() && !QDir::setCurrent(QString::fromStdString(wdir))) {
         raiseError(std::format("Unable to change working directory to '{}'.", wdir.c_str()));
         return false;
