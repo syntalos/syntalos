@@ -36,8 +36,8 @@ using namespace Syntalos;
 /**
  * Syntalos::Flags<E> conversion.
  *
- * Routes through the underlying enum E (which is registered as a py::enum_ with
- * py::arithmetic(), so the Python side already supports | / & / ~ on its values).
+ * Routes through the underlying enum E, which is registered as a py::native_enum
+ * based on Python's enum.IntFlag, so Python can combine its values with | / & / ~.
  * Python sees the field as the enum type; C++ keeps the Flags<E> wrapper.
  */
 template<typename E>

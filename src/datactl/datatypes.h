@@ -407,11 +407,19 @@ enum class LineCommandKind {
  */
 enum class LineModeFlag : uint32_t {
     NONE = 0,
-    IS_INPUT = 1u << 0,  /// Line is an input
-    IS_OUTPUT = 1u << 1, /// Line is an output
-    PULL_UP = 1u << 2,   /// Input pull-up enabled (inputs only)
-    PULL_DOWN = 1u << 3, /// Input pull-down enabled (inputs only)
-    ANALOG = 1u << 4     /// Line carries an analog value (ADC input / DAC or PWM output) instead of a digital level
+    /// Line is an input
+    IS_INPUT = 1u << 0,
+    /// Line is an output
+    IS_OUTPUT = 1u << 1,
+    /// Input keeps the pull resistor the device module configured for the line, or has
+    /// none if there is no such configuration (inputs only)
+    PULL_DEFAULT = 1u << 2,
+    /// Input pull-up enabled (inputs only)
+    PULL_UP = 1u << 3,
+    /// Input pull-down enabled (inputs only)
+    PULL_DOWN = 1u << 4,
+    /// Line carries an analog value (ADC input / DAC or PWM output) instead of a digital level
+    ANALOG = 1u << 5,
 };
 
 using LineModeFlags = Flags<LineModeFlag>;

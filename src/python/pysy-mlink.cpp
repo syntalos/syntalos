@@ -27,6 +27,7 @@
 #include <iostream>
 #include <pybind11/chrono.h>
 #include <pybind11/functional.h>
+#include <pybind11/native_enum.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <pybind11/stl_bind.h>
@@ -777,7 +778,7 @@ static PySyLinkManager *getActiveManager()
 /**
  * Python handle for a hardware output line.
  *
- * Construction is side-effect-free; call register() at the start of every
+ * Construction is side-effect-free; call send_mode() at the start of every
  * run to emit the SetMode command. Subsequent set_value/pulse/set_analog_value
  * calls emit the corresponding LineCommand on the captured port.
  */
@@ -843,41 +844,78 @@ struct PyHwOutputLine {
 };
 
 /**
+ * Pull resistor of a hardware input line.
+ */
+enum class LinePull {
+    NONE,
+    DEFAULT, // whatever the device module configured for the line
+    UP,
+    DOWN,
+};
+
+/**
  * Python handle for a hardware input line.
  *
- * Construction is side-effect-free; call register() at the start of every run
+ * Construction is side-effect-free; call send_mode() at the start of every run
  * to emit the SetMode command. Readings arrive as LineReading messages on the
  * consuming module's input port and are matched by line_id.
  */
 struct PyHwInputLine {
-    PyHwInputLine(OutputPort port, int lineId, bool pullup, bool pulldown, bool analog)
+    PyHwInputLine(OutputPort port, int lineId, bool pullup, bool pulldown, bool analog, std::optional<LinePull> pull)
         : _port(std::move(port)),
           _lineId(static_cast<uint16_t>(lineId)),
-          _pullup(pullup),
-          _pulldown(pulldown),
           _analog(analog)
     {
+        if (pullup || pulldown) {
+            if (pull.has_value())
+                throw SyntalosPyError("Use either pull or the deprecated pullup/pulldown arguments, not both.");
+            if (pullup && pulldown)
+                throw SyntalosPyError("An input can not have both a pull-up and a pull-down resistor.");
+            if (PyErr_WarnEx(
+                    PyExc_DeprecationWarning,
+                    "The pullup and pulldown arguments of HwInputLine are deprecated, use pull=LinePull.UP or "
+                    "pull=LinePull.DOWN instead.",
+                    1)
+                < 0)
+                throw py::error_already_set();
+            pull = pullup ? LinePull::UP : LinePull::DOWN;
+        }
+        if (analog && pull.has_value())
+            throw SyntalosPyError(
+                "Line " + std::to_string(_lineId) + " is an analog input, which has no pull resistor to choose.");
+
+        _pull = pull.value_or(LinePull::DEFAULT);
     }
 
     LineCommand send_mode()
     {
         LineCommand cmd(LineCommandKind::SET_MODE, _lineId);
         cmd.flags = LineModeFlag::IS_INPUT;
-        if (_pullup)
-            cmd.flags |= LineModeFlag::PULL_UP;
-        if (_pulldown)
-            cmd.flags |= LineModeFlag::PULL_DOWN;
-        if (_analog)
+        if (_analog) {
             cmd.flags |= LineModeFlag::ANALOG;
+        } else {
+            switch (_pull) {
+            case LinePull::DEFAULT:
+                cmd.flags |= LineModeFlag::PULL_DEFAULT;
+                break;
+            case LinePull::NONE:
+                break;
+            case LinePull::UP:
+                cmd.flags |= LineModeFlag::PULL_UP;
+                break;
+            case LinePull::DOWN:
+                cmd.flags |= LineModeFlag::PULL_DOWN;
+                break;
+            }
+        }
         _port._submit_typed_or_throw(cmd);
         return cmd;
     }
 
     OutputPort _port;
     uint16_t _lineId;
-    bool _pullup;
-    bool _pulldown;
     bool _analog;
+    LinePull _pull;
 };
 
 static uint64_t time_since_start_msec()
@@ -1133,11 +1171,12 @@ PYBIND11_MODULE(syntalos_mlink, m)
         .value("WRITE_ANALOG_PULSE", LineCommandKind::WRITE_ANALOG_PULSE, "Drive an analog line for ``duration``.")
         .value("DEVICE_SPECIFIC", LineCommandKind::CUSTOM, "Device-defined payload carried in ``extra``.");
 
-    py::enum_<LineModeFlag>(
+    // a Python IntFlag, so flags can be combined with | and combinations are proper values
+    py::native_enum<LineModeFlag>(
         m,
         "LineModeFlags",
-        py::arithmetic(),
-        "Composable mode flags for :class:`LineCommandKind.SET_MODE`.")
+        "enum.IntFlag",
+        "Composable mode flags for :class:`LineCommandKind.SET_MODE`, combined with ``|``.")
         .value("NONE", LineModeFlag::NONE)
         .value("IS_INPUT", LineModeFlag::IS_INPUT, "Line is an input.")
         .value("IS_OUTPUT", LineModeFlag::IS_OUTPUT, "Line is an output.")
@@ -1146,7 +1185,13 @@ PYBIND11_MODULE(syntalos_mlink, m)
         .value(
             "ANALOG",
             LineModeFlag::ANALOG,
-            "Line carries an analog value (ADC input, or DAC/PWM output) instead of a digital level.");
+            "Line carries an analog value (ADC input, or DAC/PWM output) instead of a digital level.")
+        .value(
+            "PULL_DEFAULT",
+            LineModeFlag::PULL_DEFAULT,
+            "Input keeps the pull resistor the device module configured for the line, or has none if there is "
+            "no such configuration (inputs only).")
+        .finalize();
 
     py::class_<LineCommand>(m, "LineCommand", "Command issued to a hardware signal line.")
         .def(py::init<>())
@@ -1397,6 +1442,16 @@ PYBIND11_MODULE(syntalos_mlink, m)
             ":return: The :class:`LineCommand` that was submitted.\n"
             ":rtype: LineCommand");
 
+    py::enum_<LinePull>(m, "LinePull", "Pull resistor of a hardware input line.")
+        .value(
+            "DEFAULT",
+            LinePull::DEFAULT,
+            "Whatever the device module configured for the line, or no pull resistor if it has no configuration "
+            "of its own.")
+        .value("NONE", LinePull::NONE, "No pull resistor.")
+        .value("UP", LinePull::UP, "Pull-up resistor.")
+        .value("DOWN", LinePull::DOWN, "Pull-down resistor.");
+
     py::class_<PyHwInputLine>(
         m,
         "HwInputLine",
@@ -1404,19 +1459,24 @@ PYBIND11_MODULE(syntalos_mlink, m)
         "downstream device; subsequent readings arrive as :class:`LineReading` messages\n"
         "on the consuming module's input port, matched by ``line_id``.")
         .def(
-            py::init<OutputPort, int, bool, bool, bool>(),
+            py::init<OutputPort, int, bool, bool, bool, std::optional<LinePull>>(),
             py::arg("port"),
             py::arg("line_id"),
             py::arg("pullup") = false,
             py::arg("pulldown") = false,
             py::arg("analog") = false,
+            py::kw_only(),
+            py::arg("pull") = py::none(),
             "Construct an input-line handle.\n"
             "\n"
             ":param port: The :class:`OutputPort` carrying :class:`LineCommand` messages.\n"
             ":param line_id: Hardware line / channel / pin number.\n"
-            ":param pullup: ``True`` to enable the input pull-up resistor (default: ``False``).\n"
-            ":param pulldown: ``True`` to enable the input pull-down resistor (default: ``False``).\n"
-            ":param analog: ``True`` to configure an analog (ADC) input instead of a digital one.")
+            ":param pullup: Deprecated, use ``pull=LinePull.UP`` instead.\n"
+            ":param pulldown: Deprecated, use ``pull=LinePull.DOWN`` instead.\n"
+            ":param analog: ``True`` to configure an analog (ADC) input instead of a digital one.\n"
+            ":param pull: The :class:`LinePull` resistor of a digital input. By default, the device\n"
+            "    module's own configuration of the line is kept.\n"
+            ":raises SyntalosPyError: If the arguments contradict each other.")
         .def_readonly("line_id", &PyHwInputLine::_lineId, "The hardware line ID this handle refers to.")
         .def(
             "send_mode",
@@ -1706,10 +1766,10 @@ PYBIND11_MODULE(syntalos_mlink, m)
      * Clock synchronization
      */
 
-    py::enum_<TimeSyncStrategy>(
+    py::native_enum<TimeSyncStrategy>(
         m,
         "TimeSyncStrategy",
-        py::arithmetic(),
+        "enum.IntFlag",
         "Strategies a synchronizer may apply to keep a secondary timeline aligned with the master clock.\n"
         "\n"
         "Values are bit flags and may be combined with ``|``.")
@@ -1729,7 +1789,8 @@ PYBIND11_MODULE(syntalos_mlink, m)
         .value(
             "WRITE_TSYNCFILE",
             TimeSyncStrategy::WRITE_TSYNCFILE,
-            "Write a time-sync file for offline offset correction in postprocessing.");
+            "Write a time-sync file for offline offset correction in postprocessing.")
+        .finalize();
 
     py::class_<SecondaryClockSynchronizer, std::shared_ptr<SecondaryClockSynchronizer>>(
         m,
