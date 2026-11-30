@@ -20,6 +20,7 @@
 #include "hwlinectldialog.h"
 #include "ui_hwlinectldialog.h"
 
+#include <QComboBox>
 #include <QInputDialog>
 #include <QLabel>
 #include <QPushButton>
@@ -28,6 +29,7 @@
 HWLineOutputWidget::HWLineOutputWidget(
     std::shared_ptr<DataStream<LineCommand>> fmCtlStream,
     bool analog,
+    int pinId,
     QWidget *parent)
     : QWidget(parent),
       m_isAnalog(analog),
@@ -44,6 +46,7 @@ HWLineOutputWidget::HWLineOutputWidget(
     m_sbPinId = new QSpinBox(this);
     m_sbPinId->setPrefix(QStringLiteral("Pin: "));
     m_sbPinId->setRange(0, 255);
+    m_sbPinId->setValue(pinId);
     m_sbPinId->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     connect(m_sbPinId, SIGNAL(valueChanged(int)), this, SLOT(onPinIdChange(int)));
 
@@ -117,9 +120,6 @@ HWLineOutputWidget::HWLineOutputWidget(
         ctl.duration = std::chrono::duration_cast<microseconds_t>(milliseconds_t(50));
         m_fmCtlStream->push(ctl);
     });
-
-    // register the new pin, in case we are already running
-    onPinIdChange(m_sbPinId->value());
 }
 
 bool HWLineOutputWidget::isAnalog() const
@@ -132,16 +132,13 @@ int HWLineOutputWidget::pinId() const
     return m_sbPinId->value();
 }
 
-void HWLineOutputWidget::setPinId(int pinId)
-{
-    m_sbPinId->setValue(pinId);
-}
-
 void HWLineOutputWidget::submitNewPinCommand()
 {
     // Configure pin as output
     LineCommand pinModeCmd(LineCommandKind::SET_MODE, static_cast<uint16_t>(m_sbPinId->value()));
     pinModeCmd.flags = LineModeFlag::IS_OUTPUT;
+    if (m_isAnalog)
+        pinModeCmd.flags |= LineModeFlag::ANALOG;
     m_fmCtlStream->push(pinModeCmd);
 }
 
@@ -160,7 +157,11 @@ void HWLineOutputWidget::onPinIdChange(int)
     submitNewPinCommand();
 }
 
-HWLineInputWidget::HWLineInputWidget(std::shared_ptr<DataStream<LineCommand>> fmCtlStream, bool analog, QWidget *parent)
+HWLineInputWidget::HWLineInputWidget(
+    std::shared_ptr<DataStream<LineCommand>> fmCtlStream,
+    bool analog,
+    int pinId,
+    QWidget *parent)
     : QWidget(parent),
       m_isAnalog(analog),
       m_fmCtlStream(fmCtlStream)
@@ -184,8 +185,24 @@ HWLineInputWidget::HWLineInputWidget(std::shared_ptr<DataStream<LineCommand>> fm
     m_sbPinId = new QSpinBox(this);
     m_sbPinId->setPrefix(QStringLiteral("Pin: "));
     m_sbPinId->setRange(0, 255);
+    m_sbPinId->setValue(pinId);
     m_sbPinId->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     connect(m_sbPinId, SIGNAL(valueChanged(int)), this, SLOT(onPinIdChange(int)));
+
+    // analog inputs have no pull resistor to choose
+    m_cbPull = new QComboBox(this);
+    m_cbPull->addItem(QStringLiteral("Device default"), QStringLiteral("device"));
+    m_cbPull->addItem(QStringLiteral("No pull"), QStringLiteral("none"));
+    m_cbPull->addItem(QStringLiteral("Pull-up"), QStringLiteral("up"));
+    m_cbPull->addItem(QStringLiteral("Pull-down"), QStringLiteral("down"));
+    m_cbPull->setToolTip(QStringLiteral(
+        "Pull resistor of the input. \"Device default\" keeps what the device module configured for the "
+        "line, or uses none if it has no configuration of its own. Not every device has every pull resistor."));
+    m_cbPull->setVisible(!analog);
+    m_cbPull->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+    connect(m_cbPull, &QComboBox::currentIndexChanged, this, [this](int) {
+        submitNewPinCommand();
+    });
 
     m_lblValue = new QLabel(this);
     m_lblValue->setText(analog ? QStringLiteral("0") : QStringLiteral("false"));
@@ -203,6 +220,7 @@ HWLineInputWidget::HWLineInputWidget(std::shared_ptr<DataStream<LineCommand>> fm
 
     layout->addWidget(m_lblType);
     layout->addWidget(m_sbPinId);
+    layout->addWidget(m_cbPull);
     layout->addWidget(vLine2);
 
     layout->addWidget(m_lblValue);
@@ -221,9 +239,15 @@ int HWLineInputWidget::pinId() const
     return m_sbPinId->value();
 }
 
-void HWLineInputWidget::setPinId(int pinId)
+QString HWLineInputWidget::pull() const
 {
-    m_sbPinId->setValue(pinId);
+    return m_cbPull->currentData().toString();
+}
+
+void HWLineInputWidget::setPull(const QString &pull)
+{
+    const int idx = m_cbPull->findData(pull);
+    m_cbPull->setCurrentIndex(idx >= 0 ? idx : 0);
 }
 
 void HWLineInputWidget::setValue(int value)
@@ -239,6 +263,17 @@ void HWLineInputWidget::submitNewPinCommand()
     // Configure pin as input
     LineCommand pinModeCmd(LineCommandKind::SET_MODE, static_cast<uint16_t>(m_sbPinId->value()));
     pinModeCmd.flags = LineModeFlag::IS_INPUT;
+    if (m_isAnalog) {
+        pinModeCmd.flags |= LineModeFlag::ANALOG;
+    } else {
+        const auto pull = m_cbPull->currentData().toString();
+        if (pull == QStringLiteral("device"))
+            pinModeCmd.flags |= LineModeFlag::PULL_DEFAULT;
+        else if (pull == QStringLiteral("up"))
+            pinModeCmd.flags |= LineModeFlag::PULL_UP;
+        else if (pull == QStringLiteral("down"))
+            pinModeCmd.flags |= LineModeFlag::PULL_DOWN;
+    }
     m_fmCtlStream->push(pinModeCmd);
 }
 
@@ -316,6 +351,8 @@ QVariantHash HWLineCtlDialog::serializeSettings()
         QVariantHash var;
         var.insert("pin_id", iw->pinId());
         var.insert("is_analog", iw->isAnalog());
+        if (!iw->isAnalog())
+            var.insert("pull", iw->pull());
         inputViews.append(var);
     }
 
@@ -327,18 +364,9 @@ QVariantHash HWLineCtlDialog::serializeSettings()
 
 void HWLineCtlDialog::restoreFromSettings(const QVariantHash &settings)
 {
-    for (const auto w : ui->saOutputContents->children()) {
-        const auto ow = qobject_cast<HWLineOutputWidget *>(w);
-        if (ow == nullptr)
-            continue;
-        delete ow;
-    }
-    for (const auto w : ui->saInputContents->children()) {
-        const auto iw = qobject_cast<HWLineInputWidget *>(w);
-        if (iw == nullptr)
-            continue;
-        delete iw;
-    }
+    // findChildren() returns a copy, so deleting the widgets does not invalidate it
+    qDeleteAll(ui->saOutputContents->findChildren<HWLineOutputWidget *>(Qt::FindDirectChildrenOnly));
+    qDeleteAll(ui->saInputContents->findChildren<HWLineInputWidget *>(Qt::FindDirectChildrenOnly));
 
     QVariantList outputCtls;
     QVariantList inputViews;
@@ -348,20 +376,27 @@ void HWLineCtlDialog::restoreFromSettings(const QVariantHash &settings)
 
     for (const auto &varRaw : outputCtls) {
         const auto var = varRaw.toHash();
-        auto w = new HWLineOutputWidget(m_fmCtlStream, var.value("is_analog", false).toBool(), ui->saOutputContents);
+        auto w = new HWLineOutputWidget(
+            m_fmCtlStream,
+            var.value("is_analog", false).toBool(),
+            var.value("pin_id", 0).toInt(),
+            ui->saOutputContents);
         const auto layout = qobject_cast<QVBoxLayout *>(ui->saOutputContents->layout());
         layout->insertWidget(layout->count() - 1, w);
-        w->setPinId(var.value("pin_id", 0).toInt());
         if (w->isAnalog())
             w->setValue(var.value("value", 0).toInt());
     }
 
     for (const auto &varRaw : inputViews) {
         const auto var = varRaw.toHash();
-        auto w = new HWLineInputWidget(m_fmCtlStream, var.value("is_analog", false).toBool(), ui->saInputContents);
+        auto w = new HWLineInputWidget(
+            m_fmCtlStream,
+            var.value("is_analog", false).toBool(),
+            var.value("pin_id", 0).toInt(),
+            ui->saInputContents);
         const auto layout = qobject_cast<QVBoxLayout *>(ui->saInputContents->layout());
         layout->insertWidget(layout->count() - 1, w);
-        w->setPinId(var.value("pin_id", 0).toInt());
+        w->setPull(var.value("pull", QStringLiteral("device")).toString());
     }
 }
 
@@ -380,11 +415,16 @@ void HWLineCtlDialog::on_btnAddOutputControl_clicked()
     if (!ok || item.isEmpty())
         return;
 
-    auto w = new HWLineOutputWidget(m_fmCtlStream, item.startsWith(QStringLiteral("Analog")), ui->saOutputContents);
+    auto w = new HWLineOutputWidget(
+        m_fmCtlStream,
+        item.startsWith(QStringLiteral("Analog")),
+        m_lastPinId,
+        ui->saOutputContents);
     const auto layout = qobject_cast<QVBoxLayout *>(ui->saOutputContents->layout());
     layout->insertWidget(layout->count() - 1, w);
 
-    w->setPinId(m_lastPinId);
+    // configure the new pin, in case we are already running
+    w->submitNewPinCommand();
     m_lastPinId++;
     if (m_lastPinId > 255)
         m_lastPinId = 0;
@@ -405,11 +445,16 @@ void HWLineCtlDialog::on_btnAddInputWatch_clicked()
     if (!ok || item.isEmpty())
         return;
 
-    auto w = new HWLineInputWidget(m_fmCtlStream, item.startsWith(QStringLiteral("Analog")), ui->saInputContents);
+    auto w = new HWLineInputWidget(
+        m_fmCtlStream,
+        item.startsWith(QStringLiteral("Analog")),
+        m_lastPinId,
+        ui->saInputContents);
     const auto layout = qobject_cast<QVBoxLayout *>(ui->saInputContents->layout());
     layout->insertWidget(layout->count() - 1, w);
 
-    w->setPinId(m_lastPinId);
+    // configure the new pin, in case we are already running
+    w->submitNewPinCommand();
     m_lastPinId++;
     if (m_lastPinId > 255)
         m_lastPinId = 0;

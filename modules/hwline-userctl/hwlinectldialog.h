@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2010 Matthias Klumpp <matthias@tenstral.net>
+ * Copyright (C) 2020-2024 Matthias Klumpp <matthias@tenstral.net>
  *
  * Licensed under the GNU Lesser General Public License Version 3
  *
@@ -23,6 +23,7 @@
 #include <QDialog>
 #include <QWidget>
 
+class QComboBox;
 class QSpinBox;
 class QPushButton;
 class QLabel;
@@ -35,12 +36,12 @@ public:
     explicit HWLineOutputWidget(
         std::shared_ptr<DataStream<LineCommand>> fmCtlStream,
         bool analog,
+        int pinId,
         QWidget *parent = nullptr);
 
     bool isAnalog() const;
 
     int pinId() const;
-    void setPinId(int pinId);
     void submitNewPinCommand();
 
     int value() const;
@@ -69,13 +70,17 @@ public:
     explicit HWLineInputWidget(
         std::shared_ptr<DataStream<LineCommand>> fmCtlStream,
         bool analog,
+        int pinId,
         QWidget *parent = nullptr);
 
     bool isAnalog() const;
 
     int pinId() const;
-    void setPinId(int pinId);
     void submitNewPinCommand();
+
+    /** Pull resistor of a digital input: "device" (as configured on the device), "none", "up" or "down". */
+    QString pull() const;
+    void setPull(const QString &pull);
 
     void setValue(int value);
 
@@ -88,6 +93,7 @@ private:
     QPushButton *m_btnRemove;
     QLabel *m_lblType;
     QSpinBox *m_sbPinId;
+    QComboBox *m_cbPull;
 
     QLabel *m_lblValue;
     std::shared_ptr<DataStream<LineCommand>> m_fmCtlStream;
