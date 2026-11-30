@@ -147,8 +147,8 @@ struct AnalogReadingState {
 
 const auto CTL_PORT_ID = QStringLiteral("weft-ctl");
 const auto EVENTS_PORT_ID = QStringLiteral("weft-events");
-const auto ANALOG_PORT_ID = QStringLiteral("weft-analog");
-const auto ANALOG_READINGS_PORT_ID = QStringLiteral("weft-analog-readings");
+const auto ANALOG_PORT_ID = QStringLiteral("weft-analog-sig");
+const auto ANALOG_READINGS_PORT_ID = QStringLiteral("weft-analog-ev");
 
 } // namespace
 
