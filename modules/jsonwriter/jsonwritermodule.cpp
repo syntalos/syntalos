@@ -345,6 +345,23 @@ public:
             return QString::number(value);
         }
 
+        /** JSON array of a metadata list of strings and numbers; other values are written as null. */
+        QString metaArrayToJson(const MetaArray &array)
+        {
+            QStringList values;
+            for (const auto &v : array) {
+                if (const auto s = v.get<std::string>())
+                    values << toJsonValue(*s);
+                else if (const auto i = v.get<int64_t>())
+                    values << intToJsonValue(*i);
+                else if (const auto d = v.get<double>())
+                    values << floatToJsonValue(*d);
+                else
+                    values << QStringLiteral("null");
+            }
+            return "[" + values.join(",") + "]";
+        }
+
         QString shortenTimeUnit(const QString &timeUnit)
         {
             if (timeUnit == "seconds")
@@ -372,6 +389,8 @@ public:
             double dataScale = 1.0;
             double dataOffset = 0.0;
             double sampleRate = -1.0;
+            MetaArray lineNames; // labels of the lines of a line stream
+            MetaArray lineIds;   // the line IDs these labels belong to
             QTextStream &stream = *textStream;
 
             switch (isrcKind) {
@@ -403,6 +422,8 @@ public:
             case InputSourceKind::LINE_READING:
                 timeUnit = QString::fromStdString(lineSub->metadataValue("time_unit", std::string{"microseconds"}));
                 dataUnit = QString::fromStdString(lineSub->metadataValue("data_unit", std::string{}));
+                lineNames = lineSub->metadataValue("signal_names", MetaArray{});
+                lineIds = lineSub->metadataValue("lines", MetaArray{});
                 // Fixed event schema; the timestamp column is included explicitly
                 // (the FLOAT/INT timestamp-prepend below does not run for this kind).
                 columns << QStringLiteral("timestamp_%1").arg(shortenTimeUnit(timeUnit)) << QStringLiteral("line_id")
@@ -437,6 +458,10 @@ public:
                     stream << ",\n\"data_unit\": " << toJsonValue(dataUnit);
                 if (sampleRate > 0 || timeUnit == "index")
                     stream << ",\n\"sample_rate\": " << floatToJsonValue(sampleRate);
+                if (!lineNames.empty())
+                    stream << ",\n\"signal_names\": " << metaArrayToJson(lineNames);
+                if (!lineIds.empty())
+                    stream << ",\n\"lines\": " << metaArrayToJson(lineIds);
                 stream << ",\n";
             }
 
@@ -469,6 +494,10 @@ public:
                 currentDSet->insertAttribute("data_offset", dataOffset);
             if (sampleRate > 0 || timeUnit == "index")
                 currentDSet->insertAttribute("sample_rate", sampleRate);
+            if (!lineNames.empty())
+                currentDSet->insertAttribute("signal_names", lineNames);
+            if (!lineIds.empty())
+                currentDSet->insertAttribute("lines", lineIds);
 
             // try to write the header to disk as soon as we can
             stream.flush();

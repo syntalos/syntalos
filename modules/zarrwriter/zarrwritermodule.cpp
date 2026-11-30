@@ -314,9 +314,9 @@ public:
         if (m_lineEvents) {
             // Sparse edge events: recorded as a timestamps array + a 2-column
             // [line_id, value] data array. The data columns are fixed, so the
-            // upstream signal_names (line labels) are kept only for the dataset
-            // attributes, not the array schema. Events are irregular, so the
-            // default chunk size is used.
+            // upstream signal_names (line labels) and their line IDs are kept
+            // only for the dataset attributes, not the array schema. Events are
+            // irregular, so the default chunk size is used.
             timeUnit = QString::fromStdString(m_sub->metadataValue("time_unit", std::string{"microseconds"}));
         } else {
             timeUnit = QString::fromStdString(m_sub->metadataValue("time_unit", std::string{}));
@@ -359,6 +359,9 @@ public:
                 names.push_back(n.toStdString());
             dset->insertAttribute("signal_names", names);
         }
+        // line streams name the hardware lines their signal names belong to
+        if (const auto lines = m_sub->metadataValue("lines", MetaArray{}); !lines.empty())
+            dset->insertAttribute("lines", lines);
 
         // register the Zarr store directory as the dataset's primary file
         auto storeName = dataBasenameFromSubMetadata(mdata, dset->name());
