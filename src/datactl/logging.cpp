@@ -26,27 +26,11 @@
 namespace Syntalos::datactl
 {
 
+// Head of the global category linked list.
 // Zero-initialized (constant initialization) before any dynamic init fires,
 // so LogCategory constructors in other TUs can safely prepend to this list.
-std::atomic<LogCategory *> g_categoryListHead{nullptr};
+static std::atomic<LogCategory *> g_categoryListHead{nullptr};
 
-std::atomic<bool> g_handlerActive{true}; // default handler is always installed
-
-LogCategory::LogCategory(const char *name_, LogSeverity defaultSeverity) noexcept
-    : name(name_),
-      threshold(static_cast<int>(defaultSeverity)),
-      next(nullptr)
-{
-    // wait-free CAS prepend - safe even when multiple TUs register simultaneously
-    auto head = g_categoryListHead.load(std::memory_order_relaxed);
-    do {
-        next = head;
-    } while (
-        !g_categoryListHead.compare_exchange_weak(head, this, std::memory_order_release, std::memory_order_relaxed));
-}
-
-namespace detail
-{
 static void defaultHandler(const LogMessage &m)
 {
     auto out = (m.severity >= LogSeverity::Warning) ? stderr : stdout;
@@ -54,7 +38,24 @@ static void defaultHandler(const LogMessage &m)
 }
 
 static LogHandlerFn g_handler{defaultHandler};
-} // namespace detail
+
+LogCategory::LogCategory(const char *name, LogSeverity defaultSeverity) noexcept
+    : m_name(name),
+      m_threshold(static_cast<int>(defaultSeverity)),
+      m_next(nullptr)
+{
+    // wait-free CAS prepend - safe even when multiple TUs register simultaneously
+    auto head = g_categoryListHead.load(std::memory_order_relaxed);
+    do {
+        m_next = head;
+    } while (
+        !g_categoryListHead.compare_exchange_weak(head, this, std::memory_order_release, std::memory_order_relaxed));
+}
+
+namespace detail
+{
+
+std::atomic<bool> g_handlerActive{true}; // default handler is always installed
 
 void dispatchLog(
     const LogCategory &cat,
@@ -64,24 +65,26 @@ void dispatchLog(
     const char *function,
     const std::string &message)
 {
-    const LogMessage lm{sev, cat.name, file, line, function, std::string_view(message)};
-    detail::g_handler(lm);
+    const LogMessage lm{sev, cat.name(), file, line, function, std::string_view(message)};
+    g_handler(lm);
 }
+
+} // namespace detail
 
 // ---- Public API ----
 
 void setLogHandler(LogHandlerFn handler)
 {
-    detail::g_handler = std::move(handler);
-    g_handlerActive.store(bool(detail::g_handler), std::memory_order_release);
+    g_handler = std::move(handler);
+    detail::g_handlerActive.store(bool(g_handler), std::memory_order_release);
 }
 
 void setLogSeverity(LogSeverity min)
 {
     auto cat = g_categoryListHead.load(std::memory_order_acquire);
     while (cat) {
-        cat->threshold.store(static_cast<int>(min), std::memory_order_relaxed);
-        cat = cat->next;
+        cat->m_threshold.store(static_cast<int>(min), std::memory_order_relaxed);
+        cat = cat->m_next;
     }
 }
 
@@ -90,9 +93,9 @@ void setLogSeverity(const char *category, LogSeverity min)
     const std::string_view name(category);
     auto cat = g_categoryListHead.load(std::memory_order_acquire);
     while (cat) {
-        if (std::string_view(cat->name) == name)
-            cat->threshold.store(static_cast<int>(min), std::memory_order_relaxed);
-        cat = cat->next;
+        if (std::string_view(cat->m_name) == name)
+            cat->m_threshold.store(static_cast<int>(min), std::memory_order_relaxed);
+        cat = cat->m_next;
     }
 }
 

@@ -20,6 +20,7 @@ EXTENSION_MAPPING    = h=C++
 ENABLE_PREPROCESSING = YES
 RECURSIVE            = YES
 EXCLUDE_SYMBOLS      = *::Private \
+                        *::detail \
                         iox::* \
                         moodycamel::* \
                         Q_DECLARE_METATYPE \

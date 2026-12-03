@@ -85,32 +85,16 @@ void setLogSeverity(LogSeverity min);
  */
 void setLogSeverity(const char *category, LogSeverity min);
 
+class LogCategory;
+
 /**
- * @brief A named log category with a per-instance severity threshold.
- *
- * Define one per source file with SY_DEFINE_LOG_CATEGORY() and pass it
- * to the SY_LOG_* macros below.
+ * Implementation details of the SY_LOG macros, do not use anything in here directly.
  */
-struct LogCategory {
-    const char *name;
-    std::atomic<int> threshold; /// Minimum LogSeverity (as int) to dispatch
-    LogCategory *next = nullptr;
-
-    explicit LogCategory(const char *name, LogSeverity defaultSeverity = LogSeverity::Info) noexcept;
-};
-
-// The declarations below are only needed by the SY_LOG macros, do not use them directly.
-
-/// Head of the global category linked list
-extern std::atomic<LogCategory *> g_categoryListHead;
+namespace detail
+{
 
 /// Set to true whenever a non-empty handler is installed
 extern std::atomic<bool> g_handlerActive;
-
-inline bool shouldLog(const LogCategory &c, LogSeverity s) noexcept
-{
-    return g_handlerActive.load(std::memory_order_acquire) && int(s) >= c.threshold.load(std::memory_order_relaxed);
-}
 
 void dispatchLog(
     const LogCategory &cat,
@@ -119,6 +103,50 @@ void dispatchLog(
     int line,
     const char *function,
     const std::string &message);
+
+} // namespace detail
+
+/**
+ * @brief A named log category with a per-instance severity threshold.
+ *
+ * Define one per source file with SY_DEFINE_LOG_CATEGORY() and pass it
+ * to the SY_LOG_* macros below.
+ */
+class LogCategory
+{
+public:
+    explicit LogCategory(const char *name, LogSeverity defaultSeverity = LogSeverity::Info) noexcept;
+
+    LogCategory(const LogCategory &) = delete;
+    LogCategory &operator=(const LogCategory &) = delete;
+
+    /**
+     * @brief The name of this category, e.g. "time.clock"
+     */
+    const char *name() const noexcept
+    {
+        return m_name;
+    }
+
+    /**
+     * @brief Check whether a message of the given severity would be logged.
+     *
+     * Useful to skip expensive work that is only needed for a log message.
+     */
+    bool isEnabled(LogSeverity severity) const noexcept
+    {
+        return detail::g_handlerActive.load(std::memory_order_acquire)
+               && int(severity) >= m_threshold.load(std::memory_order_relaxed);
+    }
+
+private:
+    friend void setLogSeverity(LogSeverity min);
+    friend void setLogSeverity(const char *category, LogSeverity min);
+
+    const char *m_name;
+    std::atomic<int> m_threshold; /// Minimum LogSeverity (as int) to dispatch
+    LogCategory *m_next = nullptr;
+};
 
 } // namespace Syntalos::datactl
 
@@ -138,10 +166,16 @@ void dispatchLog(
  * Log a std::format-style message with the given category and severity.
  * The message is only formatted if it will actually be logged.
  */
-#define SY_LOG(cat, sev, ...)                                                                                       \
-    do {                                                                                                            \
-        if (::Syntalos::datactl::shouldLog((cat), (sev)))                                                           \
-            ::Syntalos::datactl::dispatchLog((cat), (sev), __FILE__, __LINE__, __func__, std::format(__VA_ARGS__)); \
+#define SY_LOG(cat, sev, ...)                         \
+    do {                                              \
+        if ((cat).isEnabled((sev)))                   \
+            ::Syntalos::datactl::detail::dispatchLog( \
+                (cat),                                \
+                (sev),                                \
+                __FILE__,                             \
+                __LINE__,                             \
+                __func__,                             \
+                std::format(__VA_ARGS__));            \
     } while (0)
 
 #define SY_LOG_DEBUG(cat, ...)    SY_LOG((cat), ::Syntalos::datactl::LogSeverity::Debug, __VA_ARGS__)

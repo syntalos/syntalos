@@ -942,8 +942,8 @@ SY_DEFINE_LOG_CATEGORY(logIpc, "ipc");
 
 static void ipcLogMessageDispatch(datactl::LogSeverity severity, const std::string &msg)
 {
-    if (::Syntalos::datactl::shouldLog(logIpc, severity))
-        ::Syntalos::datactl::dispatchLog(logIpc, severity, __FILE__, __LINE__, __func__, msg);
+    if (logIpc.isEnabled(severity))
+        ::Syntalos::datactl::detail::dispatchLog(logIpc, severity, __FILE__, __LINE__, __func__, msg);
 }
 
 void SyntalosLink::processPendingControl()
