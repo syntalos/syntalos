@@ -19,6 +19,7 @@
 
 #include <QtTest>
 #include <atomic>
+#include <poll.h>
 #include <thread>
 #include <syntalos-mlink>
 
@@ -186,6 +187,46 @@ private slots:
             elapsedMsec < 1000,
             qPrintable(QStringLiteral("Posted functions took %1 ms to run, the link thread was not woken up.")
                            .arg(elapsedMsec)));
+    }
+
+    void eventFd()
+    {
+        const auto instanceId = QStringLiteral("test-evfd-%1").arg(QCoreApplication::applicationPid());
+        qputenv("SYNTALOS_MODULE_ID", instanceId.toUtf8());
+        auto slink = initSyntalosModuleLink();
+        qunsetenv("SYNTALOS_MODULE_ID");
+
+        const int fd = slink->eventFd();
+        QVERIFY(fd >= 0);
+        auto readable = [fd](int timeoutMsec) {
+            pollfd pfd{fd, POLLIN, 0};
+            return poll(&pfd, 1, timeoutMsec) == 1;
+        };
+        // service the link like an external event loop would, without ever blocking in it
+        auto drain = [&] {
+            for (int i = 0; i < 20 && readable(0); i++)
+                slink->awaitData(0);
+            return !readable(0);
+        };
+
+        // a new link wants to be serviced once, then there is nothing to do
+        QVERIFY(readable(1000));
+        QVERIFY(drain());
+        QVERIFY(!readable(50));
+
+        // work from another thread makes the descriptor readable
+        bool called = false;
+        std::thread poster([&] {
+            slink->postToLinkThread([&] {
+                called = true;
+            });
+        });
+        QVERIFY(readable(1000));
+        poster.join();
+        QVERIFY(drain());
+        QVERIFY(called);
+
+        QVERIFY(!readable(50));
     }
 
 private:

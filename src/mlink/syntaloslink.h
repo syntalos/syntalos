@@ -332,6 +332,22 @@ public:
     void awaitDataForever(const std::function<void()> &eventFn = nullptr, int intervalUsec = 125 * 1000);
 
     /**
+     * @brief File descriptor that becomes readable when the link has something to process.
+     *
+     * This allows servicing the link from an existing event loop (Qt, GLib, ...) instead of
+     * blocking in awaitData(): Watch the descriptor for readability (e.g. with a QSocketNotifier)
+     * and call awaitData(0) whenever it is readable. The descriptor stays readable until
+     * everything was processed.
+     *
+     * Termination signals are only noticed in awaitData(), so it should additionally be
+     * called a few times per second, followed by a check of isShutdownPending().
+     *
+     * The descriptor is owned by the link and is valid as long as the link exists.
+     * It must only be polled, never read from or closed.
+     */
+    [[nodiscard]] int eventFd() const;
+
+    /**
      * @brief Run a function in the thread that services this link.
      *
      * The link is not thread-safe: submitOutput(), setStatusMessage(), raiseError() and

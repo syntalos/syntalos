@@ -25,6 +25,7 @@
 #include <csignal>
 #include <cstring>
 #include <mutex>
+#include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/prctl.h>
 #include <unistd.h>
@@ -430,9 +431,22 @@ public:
         }
         postEventFdNum = efd;
         postEventFd.emplace(std::move(maybeFd).value());
+
+        // lets an external event loop wait for everything the WaitSet waits for
+        epollFd = epoll_create1(EPOLL_CLOEXEC);
+        if (epollFd < 0)
+            throw std::runtime_error(std::format("Failed to create epoll instance for the link: {}", strerror(errno)));
+        watchFd(postEventFdNum);
+
+        // the WaitSet does not exist yet, the first awaitData() call creates it
+        markWaitSetDirty();
     }
 
-    ~Private() = default;
+    ~Private()
+    {
+        if (epollFd >= 0)
+            ::close(epollFd);
+    }
 
     std::optional<iox2::Node<iox2::ServiceType::Ipc>> node;
     std::string modId;
@@ -482,11 +496,15 @@ public:
     std::optional<iox2::FileDescriptor> postEventFd;
     int postEventFdNum = -1;
 
+    // Mirrors the attachments of the WaitSet, see SyntalosLink::eventFd()
+    int epollFd = -1;
+    std::vector<int> watchedFds;
+
     // WaitSet to efficiently wait for messages from master
     std::optional<IoxWaitSet> waitSet;
     std::optional<IoxWaitSetGuard> waitSetCtrlGuard;
     std::optional<IoxWaitSetGuard> waitSetPostGuard;
-    bool waitSetDirty = true;
+    bool waitSetDirty = false;
     // Set to true when a Stop command has been processed but input-port subscribers have
     // not yet been dropped. The actual drop is deferred until the current WaitSet iteration
     // finishes so that data events that arrived in the same iteration as Stop are not lost.
@@ -643,10 +661,59 @@ public:
     }
 
     /**
+     * Wake up whoever waits for the link, in awaitData() or on the event fd.
+     */
+    void wakeUp() const
+    {
+        // this can only fail if the counter would overflow, which it won't,
+        // since the link thread resets it every time it wakes up
+        const uint64_t one = 1;
+        while (::write(postEventFdNum, &one, sizeof(one)) < 0 && errno == EINTR) {
+        }
+    }
+
+    /**
+     * Request a rebuild of the WaitSet before the link waits the next time.
+     */
+    void markWaitSetDirty()
+    {
+        waitSetDirty = true;
+
+        // an external event loop only learns about new file descriptors once
+        // the WaitSet was rebuilt, so it has to call into the link again
+        wakeUp();
+    }
+
+    void watchFd(int fd)
+    {
+        epoll_event ev{};
+        ev.events = EPOLLIN;
+        ev.data.fd = fd;
+        if (epoll_ctl(epollFd, EPOLL_CTL_ADD, fd, &ev) < 0)
+            SY_LOG_ERROR(logSyLink, "Failed to watch file descriptor {} for link events: {}", fd, strerror(errno));
+    }
+
+    /**
+     * Watch a file descriptor that is attached to the current WaitSet.
+     */
+    template<typename T>
+    void watchAttachedFd(const T &source)
+    {
+        const int fd = source.file_descriptor().unsafe_native_handle();
+        watchFd(fd);
+        watchedFds.push_back(fd);
+    }
+
+    /**
      * Reset the WaitSet to reflect current state.
      */
     void rebuildWaitSet()
     {
+        // descriptors that were closed in the meantime are gone from the epoll set already
+        for (const int fd : watchedFds)
+            epoll_ctl(epollFd, EPOLL_CTL_DEL, fd, nullptr);
+        watchedFds.clear();
+
         // MUST drop ALL WaitSet guards before destroying the WaitSet itself.
         // iceoryx2 contract: "WaitSetGuard must live at most as long as the WaitSet."
         // Dropping a guard after the WaitSet is destroyed is use-after-free on
@@ -670,8 +737,10 @@ public:
                 .value());
 
         // Control attachment: wakes for requests from the master
-        if (masterCtlEventListener.has_value())
+        if (masterCtlEventListener.has_value()) {
             waitSetCtrlGuard.emplace(waitSet->attach_notification(*masterCtlEventListener).value());
+            watchAttachedFd(*masterCtlEventListener);
+        }
 
         // Posted-functions attachment: wakes when another thread hands us work.
         // An eventfd stays readable until it is read, so posts made while no WaitSet
@@ -683,6 +752,7 @@ public:
             if (!iport->d->connected || !iport->d->ioxSub.has_value())
                 continue;
             iport->d->ioxGuard.emplace(waitSet->attach_notification(*iport->d->ioxSub).value());
+            watchAttachedFd(*iport->d->ioxSub);
         }
 
         // Per-output-port publisher attachments
@@ -692,6 +762,7 @@ public:
             // Proactively update connections for events that queued up while WaitSet was not active
             oport->d->ioxPub->handleEvents();
             oport->d->ioxGuard.emplace(waitSet->attach_notification(*oport->d->ioxPub).value());
+            watchAttachedFd(*oport->d->ioxPub);
         }
 
         waitSetDirty = false;
@@ -713,7 +784,7 @@ public:
             iport->d->connected = false;
         }
         inputPortResetPending = false;
-        waitSetDirty = true;
+        markWaitSetDirty();
     }
 
     /**
@@ -978,7 +1049,7 @@ void SyntalosLink::processPendingControl()
             d->inPortInfo.push_back(std::shared_ptr<InputPortInfo>(new InputPortInfo(ipc)));
 
             // we will have to rebuild the waitset after ports changed
-            d->waitSetDirty = true;
+            d->markWaitSetDirty();
         }
 
         for (const auto &opc : sppReq.outPorts) {
@@ -1003,7 +1074,7 @@ void SyntalosLink::processPendingControl()
                 d->outPortInfo.push_back(oport);
 
             // we will have to rebuild the waitset after ports changed
-            d->waitSetDirty = true;
+            d->markWaitSetDirty();
         }
 
         Private::replyDoneSlice(*req, true);
@@ -1052,7 +1123,7 @@ void SyntalosLink::processPendingControl()
         Private::replyDone(*req, true);
 
         // we will have to rebuild the waitset after ports changed
-        d->waitSetDirty = true;
+        d->markWaitSetDirty();
     }
 
     // ---- UpdateInputPortMetadata ----
@@ -1427,11 +1498,12 @@ void SyntalosLink::postToLinkThread(std::function<void()> fn)
         d->postedFns.push_back(std::move(fn));
     }
 
-    // wake up the link thread; this can only fail if the counter would overflow,
-    // which it won't, since the link thread resets it every time it wakes up
-    const uint64_t one = 1;
-    while (::write(d->postEventFdNum, &one, sizeof(one)) < 0 && errno == EINTR) {
-    }
+    d->wakeUp();
+}
+
+int SyntalosLink::eventFd() const
+{
+    return d->epollFd;
 }
 
 ModuleState SyntalosLink::state() const
@@ -1674,7 +1746,7 @@ auto SyntalosLink::registerInputPort(const std::string &id, const std::string &t
     d->sendPortChangeData(*d->cltInPortChange, iportData);
 
     // we need to rebuild the waitset
-    d->waitSetDirty = true;
+    d->markWaitSetDirty();
 
     // construct proxy
     auto iport = std::shared_ptr<InputPortInfo>(new InputPortInfo(ipc));
@@ -1722,7 +1794,7 @@ auto SyntalosLink::registerOutputPort(
     d->sendPortChangeData(*d->cltOutPortChange, oportData);
 
     // we need to rebuild the waitset
-    d->waitSetDirty = true;
+    d->markWaitSetDirty();
 
     // construct proxy
     auto oport = std::shared_ptr<OutputPortInfo>(new OutputPortInfo(opc));
@@ -1774,7 +1846,7 @@ void SyntalosLink::removeInputPort(const std::shared_ptr<InputPortInfo> &iport)
     iport->d->ioxGuard.reset();
     iport->d->ioxSub.reset();
     iport->d->connected = false;
-    d->waitSetDirty = true;
+    d->markWaitSetDirty();
 
     // forget the port, so a port with the same ID can be registered again later
     std::erase(d->inPortInfo, iport);
@@ -1792,7 +1864,7 @@ void SyntalosLink::removeOutputPort(const std::shared_ptr<OutputPortInfo> &oport
     // reset
     oport->d->ioxGuard.reset();
     oport->d->ioxPub.reset();
-    d->waitSetDirty = true;
+    d->markWaitSetDirty();
 
     // forget the port, so a port with the same ID can be registered again later
     std::erase(d->outPortInfo, oport);
@@ -1815,7 +1887,7 @@ void SyntalosLink::resetPorts()
     d->inPortInfo.clear();
 
     // request a WaitSet rebuild (already done by the port removal calls, this is just to be explicit)
-    d->waitSetDirty = true;
+    d->markWaitSetDirty();
 }
 
 bool SyntalosLink::submitOutput(const std::shared_ptr<OutputPortInfo> &oport, const BaseDataType &data)
