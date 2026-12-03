@@ -656,7 +656,7 @@ public:
      */
     bool isRunning()
     {
-        return m_slink->state() == ModuleState::RUNNING;
+        return m_slink->state() == ModuleState::RUNNING && !m_slink->isShutdownPending();
     }
 
     /**
