@@ -83,15 +83,18 @@ public:
     std::expected<void, QString> applyPorts(const QList<PortDef> &ports);
     bool portsEditable() const;
 
-    enum class Reload {
-        BY_USER,   /// the user asked for it: the Stage is shown, missing web components are offered for download
-        AUTOMATIC, /// the sketch was edited: nothing pops up
-    };
+    /**
+     * @brief Load the current sketch into the Stage and show it.
+     */
+    void playSketch();
 
     /**
-     * @brief Load the current sketch into the Stage.
+     * @brief Load the current sketch into the Stage again, without showing it.
+     *
+     * During a run this counts as a live edit: from then on, errors of the sketch no longer
+     * stop the run.
      */
-    void reloadSketch(Reload reload);
+    void refreshSketch();
     void stopSketch();
     void showStage(bool fullscreen);
     void showStudio();

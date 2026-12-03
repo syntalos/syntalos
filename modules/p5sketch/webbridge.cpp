@@ -209,12 +209,12 @@ void StudioBridge::setSketch(const QString &source)
 
 void StudioBridge::play()
 {
-    m_mod->reloadSketch(P5SketchModule::Reload::BY_USER);
+    m_mod->playSketch();
 }
 
 void StudioBridge::refresh()
 {
-    m_mod->reloadSketch(P5SketchModule::Reload::AUTOMATIC);
+    m_mod->refreshSketch();
 }
 
 void StudioBridge::stopSketch()

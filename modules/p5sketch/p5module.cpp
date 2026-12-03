@@ -82,7 +82,7 @@ P5SketchModule::P5SketchModule(SyntalosLink *slink, const QString &moduleDir, QO
         if (m_studio)
             m_studio->view()->reload();
         if (m_stageState != StageState::BLANK)
-            reloadSketch(Reload::AUTOMATIC);
+            refreshSketch();
     });
 
     connect(m_frameSocket, &FrameSocketServer::frameReceived, this, &P5SketchModule::onFrameFromSketch);
@@ -455,15 +455,23 @@ void P5SketchModule::loadSketch()
     m_stage->view()->load(QUrl(QStringLiteral("sy-p5://sketch/index.html?rev=%1").arg(m_sketchRevision)));
 }
 
-void P5SketchModule::reloadSketch(Reload reload)
+void P5SketchModule::playSketch()
 {
     if (!m_assets->isReady()) {
-        if (reload == Reload::BY_USER) {
-            logError(QStringLiteral("p5.js is not available yet, it has to be downloaded first."));
-            m_assets->requestDownloadInteractive(m_studio);
-        }
+        logError(QStringLiteral("p5.js is not available yet, it has to be downloaded first."));
+        m_assets->requestDownloadInteractive(m_studio);
         return;
     }
+
+    refreshSketch();
+    if (!m_stage->isVisible())
+        m_stage->showOnScreen(m_settings.options.fullscreen, m_settings.options.fullscreenScreen);
+}
+
+void P5SketchModule::refreshSketch()
+{
+    if (!m_assets->isReady())
+        return;
 
     if (state() == ModuleState::RUNNING && !m_liveEdited)
         logInfo(
@@ -471,8 +479,6 @@ void P5SketchModule::reloadSketch(Reload reload)
 
     loadSketch();
     m_liveEdited = true;
-    if (reload == Reload::BY_USER && !m_stage->isVisible())
-        m_stage->showOnScreen(m_settings.options.fullscreen, m_settings.options.fullscreenScreen);
     Q_EMIT m_studioBridge->stateChanged();
 }
 
@@ -832,7 +838,7 @@ bool P5SketchModule::loadSettings(const ByteVector &settings, const fs::path &ba
 
     // a sketch that is already displayed is stale now
     if (m_stageState != StageState::BLANK && m_loadedSketch != m_settings.sketch)
-        reloadSketch(Reload::AUTOMATIC);
+        refreshSketch();
 
     return true;
 }
