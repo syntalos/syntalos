@@ -342,7 +342,6 @@ void P5SketchModule::ensureWebProfile()
     m_profile = new QWebEngineProfile();
     auto *settings = m_profile->settings();
     settings->setAttribute(QWebEngineSettings::LocalContentCanAccessFileUrls, false);
-    settings->setAttribute(QWebEngineSettings::JavascriptCanAccessClipboard, true);
     settings->setAttribute(QWebEngineSettings::ShowScrollBars, false);
     settings->setAttribute(QWebEngineSettings::PlaybackRequiresUserGesture, false);
 
@@ -364,6 +363,7 @@ void P5SketchModule::ensureStudio()
     m_studio = new WebWindow(m_profile);
     m_studio->resize(1100, 760);
     m_studio->enableEditContextMenu();
+    m_studio->page()->setOpenWebLinks(true);
 
     auto *channel = new QWebChannel(m_studio);
     channel->registerObject(QStringLiteral("studio"), m_studioBridge);

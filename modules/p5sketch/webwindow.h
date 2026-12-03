@@ -37,6 +37,11 @@ class ConsolePage : public QWebEnginePage
 public:
     explicit ConsolePage(QWebEngineProfile *profile, QObject *parent = nullptr);
 
+    /**
+     * @brief Open web links the user clicks in the page in their browser.
+     */
+    void setOpenWebLinks(bool open);
+
 signals:
     void consoleMessage(const QString &level, const QString &message, int lineNumber, const QString &sourceId);
 
@@ -47,6 +52,9 @@ protected:
         int lineNumber,
         const QString &sourceID) override;
     bool acceptNavigationRequest(const QUrl &url, NavigationType type, bool isMainFrame) override;
+
+private:
+    bool m_openWebLinks{false};
 };
 
 /**

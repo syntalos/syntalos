@@ -34,6 +34,11 @@ ConsolePage::ConsolePage(QWebEngineProfile *profile, QObject *parent)
 {
 }
 
+void ConsolePage::setOpenWebLinks(bool open)
+{
+    m_openWebLinks = open;
+}
+
 void ConsolePage::javaScriptConsoleMessage(
     JavaScriptConsoleMessageLevel level,
     const QString &message,
@@ -61,7 +66,7 @@ bool ConsolePage::acceptNavigationRequest(const QUrl &url, NavigationType type, 
         return QWebEnginePage::acceptNavigationRequest(url, type, isMainFrame);
 
     // our windows only ever show our own pages, links to the web belong into the browser
-    if (type == NavigationTypeLinkClicked && (url.scheme() == u"https" || url.scheme() == u"http"))
+    if (m_openWebLinks && type == NavigationTypeLinkClicked && (url.scheme() == u"https" || url.scheme() == u"http"))
         QDesktopServices::openUrl(url);
     return false;
 }
