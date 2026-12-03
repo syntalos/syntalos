@@ -156,7 +156,11 @@
   }
 
   function deliverFrames() {
-    for (const [portId, { pixels, meta }] of arrivedFrames) {
+    const frames = [...arrivedFrames];
+    arrivedFrames.clear();
+    if (!sketch) return; // nobody to give them to, e.g. while the sketch has a syntax error
+
+    for (const [portId, { pixels, meta }] of frames) {
       // keep drawing into the same p5.Image as long as the size stays the same
       let image = latestFrames.get(portId)?.image;
       if (image?.width !== pixels.width || image?.height !== pixels.height)
@@ -167,7 +171,6 @@
       latestFrames.set(portId, { image, meta });
       callHandlers(frameHandlers.get(portId), image, meta);
     }
-    arrivedFrames.clear();
   }
 
   // canvas element of what the sketch wants to send, the main canvas by default
