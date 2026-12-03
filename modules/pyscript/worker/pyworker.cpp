@@ -65,7 +65,15 @@ PyWorker::PyWorker(SyntalosLink *slink, QObject *parent)
 
     // process incoming data whenever the link has some, so we can react to incoming requests
     const auto processLinkEvents = [this]() {
+        // some of our link callbacks run the event loop themselves
+        if (m_inLinkEvents)
+            return;
+        m_inLinkEvents = true;
         m_link->awaitData(0);
+        m_inLinkEvents = false;
+
+        if (m_link->isShutdownPending())
+            qApp->quit();
     };
     m_linkNotifier = new QSocketNotifier(m_link->eventFd(), QSocketNotifier::Read, this);
     connect(m_linkNotifier, &QSocketNotifier::activated, this, processLinkEvents);

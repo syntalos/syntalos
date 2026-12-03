@@ -70,6 +70,7 @@ private:
     SyntalosLink *m_link;
     QSocketNotifier *m_linkNotifier;
     QTimer *m_evTimer;
+    bool m_inLinkEvents{false};
 
     bool m_scriptLoaded;
     bool m_running;
