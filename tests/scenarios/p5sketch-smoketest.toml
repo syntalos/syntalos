@@ -1,6 +1,8 @@
 [test]
 name = "p5.js Sketch Smoke Test"
 project_file = "projects/p5sketch-smoketest.syct"
+# p5.js and the editor components are downloaded if they are not cached yet
+needs_network = true
 run_duration_sec = 8
 expected_exit_code = 0
 expected_stdout_contains = [

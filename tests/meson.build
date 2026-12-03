@@ -219,7 +219,7 @@ gui_project_test_runner = find_program('run-project-test.py')
 
 test_gui_env = environment()
 test_gui_env.set('MIMALLOC_SHOW_ERRORS', '1')
-# for the p5sketch module (QtWebEngine): download its libraries without asking, run Chromium headless-friendly
+# p5sketch (QtWebEngine): download libraries without asking, run Chromium without sandbox and GPU
 test_gui_env.set('SY_P5SKETCH_AUTO_DOWNLOAD', '1')
 test_gui_env.set('QTWEBENGINE_CHROMIUM_FLAGS', '--no-sandbox --disable-gpu')
 

@@ -401,7 +401,13 @@ def print_stdout_stderr(stdout_data=None, stderr_data=None):
         print(stderr_data, file=sys.stderr)
 
 
+def network_tests_disabled():
+    """Check whether tests that need network access were disabled via SY_TEST_NO_NET."""
+    return os.environ.get("SY_TEST_NO_NET", "") not in ("", "0")
+
+
 def run_test(syntalos_bin, manifest_path):
+    """Run the test described by a manifest. Returns None if the test was skipped."""
     print(f"Running test manifest: {manifest_path}")
 
     with open(manifest_path, "rb") as f:
@@ -428,6 +434,11 @@ def run_test(syntalos_bin, manifest_path):
     # companion_triggers_run: companion starts AFTER Syntalos (reversed order),
     # drives the run, and Syntalos is terminated once the companion finishes.
     companion_triggers_run = test_config.get("companion_triggers_run", False)
+
+    # tests that need internet access can be switched off with SY_TEST_NO_NET
+    if test_config.get("needs_network", False) and network_tests_disabled():
+        print(f"  [-] Test {name} skipped: it needs network access, but SY_TEST_NO_NET is set.")
+        return None
 
     # String-form datasets are simple manifest.toml existence checks; dict-form
     # datasets are validated through edlio (read & verify tsync/video/CSV data).
@@ -725,11 +736,20 @@ def main():
 
     failed = 0
     passed = 0
+    skipped = 0
     for manifest_path in args.manifest:
-        if run_test(args.syntalos_bin, manifest_path):
+        result = run_test(args.syntalos_bin, manifest_path)
+        if result is None:
+            skipped += 1
+        elif result:
             passed += 1
         else:
             failed += 1
+
+    if passed + failed == 0 and skipped > 0:
+        print(f"\n{TermColor.WARNING}SKIPPED{TermColor.ENDC}")
+        # exit code 77 makes Meson report the test as skipped
+        sys.exit(77)
 
     if passed + failed == 1:
         text = f"{TermColor.OKGREEN}PASSED" if passed >= 1 else f"{TermColor.FAIL}FAILED"
@@ -738,6 +758,8 @@ def main():
         print("\n--- Summary ---")
         print(f"Passed: {passed}")
         print(f"Failed: {failed}")
+        if skipped > 0:
+            print(f"Skipped: {skipped}")
         print(f"Total:  {passed + failed}")
 
     if failed > 0:
