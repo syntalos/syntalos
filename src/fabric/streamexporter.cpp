@@ -69,7 +69,12 @@ public:
     std::atomic<GMainLoop *> activeLoop;
 
     std::vector<StreamExportData> exports;
-    QSet<QString> exportedIds;
+    /// Streams that are exported already, with the subscription that feeds the publisher and its rate limit
+    struct ExportedStream {
+        std::shared_ptr<VariantStreamSubscription> subscription;
+        uint throttleItemsPerSec;
+    };
+    QHash<QString, ExportedStream> exported;
 };
 #pragma GCC diagnostic pop
 
@@ -128,7 +133,7 @@ static void ipcLogDispatch(datactl::LogSeverity severity, const std::string &msg
     LOG_DYNAMIC(g_logSExport, static_cast<quill::LogLevel>(severity), "{}", msg);
 }
 
-auto StreamExporter::publishStreamByPort(const std::shared_ptr<VarStreamInputPort> &iport)
+auto StreamExporter::publishStreamByPort(const std::shared_ptr<VarStreamInputPort> &iport, uint throttleItemsPerSec)
     -> std::expected<std::optional<ExportedStreamInfo>, QString>
 {
     // we don't export unsubscribed ports
@@ -163,7 +168,15 @@ auto StreamExporter::publishStreamByPort(const std::shared_ptr<VarStreamInputPor
     // will be suspended and the event source removed, so after one wakeup neither
     // the queue nor the event loop carry any overhead for this duplicate.
     // NOTE: We can't suspend here already, as modules may still reset() the stream
-    if (d->exportedIds.contains(modId + channelId)) {
+    if (const auto it = d->exported.find(modId + channelId); it != d->exported.end()) {
+        // All consumers share the publisher, so it can only be limited to the rate of the
+        // fastest one. The others drop what they do not want when they receive it.
+        if (it->throttleItemsPerSec != 0
+            && (throttleItemsPerSec == 0 || throttleItemsPerSec > it->throttleItemsPerSec)) {
+            it->throttleItemsPerSec = throttleItemsPerSec;
+            it->subscription->setThrottleItemsPerSec(throttleItemsPerSec);
+        }
+
         StreamExportData drainEd;
         drainEd.self = this;
         drainEd.subscription = iport->subscriptionVar();
@@ -197,9 +210,12 @@ auto StreamExporter::publishStreamByPort(const std::shared_ptr<VarStreamInputPor
         return std::unexpected("Failed to set up IPC export for " + modId + "/" + channelId + ": " + ex.what());
     }
 
+    // the subscription is kept between runs, so this also resets the limit of a previous run
+    edata.subscription->setThrottleItemsPerSec(throttleItemsPerSec);
+
     // register
+    d->exported.insert(modId + channelId, {edata.subscription, throttleItemsPerSec});
     d->exports.push_back(std::move(edata));
-    d->exportedIds.insert(modId + channelId);
 
     return result;
 }

@@ -48,7 +48,7 @@ public:
 
     void setFailed(bool failed);
 
-    auto publishStreamByPort(const std::shared_ptr<VarStreamInputPort> &iport)
+    auto publishStreamByPort(const std::shared_ptr<VarStreamInputPort> &iport, uint throttleItemsPerSec = 0)
         -> std::expected<std::optional<ExportedStreamInfo>, QString>;
 
     void run(OptionalWaitCondition *waitCondition);

@@ -107,6 +107,13 @@ public:
      */
     void setNewDataCallback(NewDataFn callback);
 
+    /**
+     * @brief Limit the rate at which data arrives on this port.
+     *
+     * Items that arrive faster than the given rate are dropped, 0 removes the limit.
+     * The new limit applies immediately. Call SyntalosLink::updateInputPort() afterwards,
+     * so Syntalos can avoid sending the dropped items in the first place from the next run on.
+     */
     void setThrottleItemsPerSec(uint itemsPerSec);
 
     /**

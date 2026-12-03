@@ -394,6 +394,7 @@ struct MLinkRunWorker {
     QString moduleId;
     MainCallback<std::string, TimeSyncStrategies, microseconds_t> onSyncDetailsChanged;
     MainCallback<std::string, microseconds_t> onSyncOffsetChanged;
+    MainCallback<QString, uint> onInputThrottleChanged;
 
     void run();
 };
@@ -440,9 +441,13 @@ public:
         w.onSyncOffsetChanged(id, offset);
     }
 
-    void inputPortChangeRequested(const InputPortChangeRequest &) override
+    void inputPortChangeRequested(const InputPortChangeRequest &ipc) override
     {
-        LOG_WARNING(w.mod.log, "Input port change request ignored: No changes are allowed.");
+        // a changed rate limit is applied by the worker immediately, and by us for the next run
+        if (ipc.action == PortAction::CHANGE)
+            w.onInputThrottleChanged(QString::fromStdString(ipc.id), ipc.throttleItemsPerSec);
+        else
+            LOG_WARNING(w.mod.log, "Input port change request ignored: No changes are allowed.");
     }
 
     void outputPortChangeRequested(const OutputPortChangeRequest &opc) override
@@ -625,6 +630,7 @@ public:
     bool portChangesAllowed = true;
     bool dormantChangesAllowed = false; // true only while the worker prepares a run
     QHash<std::string, std::shared_ptr<VarStreamInputPort>> inPortIdMap;
+    QHash<QString, uint> inPortThrottle; /// rate limits the worker asked for, by port ID
     QHash<std::string, std::shared_ptr<VariantDataStream>> outPortIdMap;
 
     std::string clientId;
@@ -706,7 +712,13 @@ public:
 
     void inputPortChangeRequested(const InputPortChangeRequest &ipc) override
     {
-        if (!portChangesAllowed) {
+        // only used when the next run is prepared, so this is fine at any time
+        if (ipc.action == PortAction::ADD || ipc.action == PortAction::CHANGE)
+            inPortThrottle[QString::fromStdString(ipc.id)] = ipc.throttleItemsPerSec;
+
+        if (ipc.action == PortAction::CHANGE) {
+            // nothing else can be changed about an input port
+        } else if (!portChangesAllowed) {
             LOG_WARNING(log, "Input port change request ignored: No changes are allowed.");
         } else if (ipc.action == PortAction::ADD) {
             const auto portId = QString::fromStdString(ipc.id);
@@ -722,6 +734,7 @@ public:
         } else if (ipc.action == PortAction::REMOVE) {
             q->removeInPortById(QString::fromStdString(ipc.id));
             inPortIdMap.remove(ipc.id);
+            inPortThrottle.remove(QString::fromStdString(ipc.id));
         }
     }
 
@@ -1696,7 +1709,7 @@ QString MLinkModule::readProcessOutput(OutChannelType channel)
 void MLinkModule::markIncomingForExport(StreamExporter *exporter)
 {
     for (auto &iport : inPorts()) {
-        const auto res = exporter->publishStreamByPort(iport);
+        const auto res = exporter->publishStreamByPort(iport, d->inPortThrottle.value(iport->id(), 0));
         if (!res.has_value()) {
             // there was an error!
             raiseError(res.error());
@@ -1964,6 +1977,9 @@ bool MLinkModule::prepare(const RunInfo &info)
             }),
             .onSyncOffsetChanged = mainCallback([this](const std::string &syncId, const microseconds_t &offset) {
                 Q_EMIT synchronizerOffsetChanged(syncId, offset);
+            }),
+            .onInputThrottleChanged = mainCallback([this](const QString &portId, uint itemsPerSec) {
+                d->inPortThrottle[portId] = itemsPerSec;
             }),
         });
     d->outPortSubs.clear();

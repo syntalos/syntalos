@@ -160,7 +160,22 @@ public:
     NewDataRawFn newDataRawCb;
     NewDataFn newDataCb;
     uint throttleItemsPerSec;
+    std::chrono::steady_clock::time_point lastItemTime{};
     bool dormant{false};
+
+    /**
+     * Check whether an item that arrives now is within the rate limit of the port.
+     */
+    bool acceptItemNow()
+    {
+        if (throttleItemsPerSec == 0)
+            return true;
+        const auto now = std::chrono::steady_clock::now();
+        if (now - lastItemTime < std::chrono::microseconds(1000 * 1000 / throttleItemsPerSec))
+            return false;
+        lastItemTime = now;
+        return true;
+    }
 };
 
 InputPortInfo::InputPortInfo(const InputPortChangeRequest &pc)
@@ -850,7 +865,8 @@ public:
 
             if (iport->d->newDataRawCb) {
                 iport->d->ioxSub->handleEvents([&](const IoxImmutableByteSlice &pl) {
-                    iport->d->newDataRawCb(pl.data(), pl.number_of_bytes());
+                    if (iport->d->acceptItemNow())
+                        iport->d->newDataRawCb(pl.data(), pl.number_of_bytes());
                 });
             } else {
                 // Still drain to prevent the queue filling up even if there's no callback.
