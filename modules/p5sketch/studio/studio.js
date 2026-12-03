@@ -8,7 +8,7 @@
   const AUTO_REFRESH_DELAY_MSEC = 900;
 
   let studio = null;  // the worker's StudioBridge
-  let editor = null;  // null while the editor component is not downloaded
+  let editor = null;  // a SketchEditor, null while that component is not downloaded
   let autoRefreshTimer = null;
 
   // ---- console ------------------------------------------------------------
@@ -31,7 +31,7 @@
         const origin = document.createElement('a');
         origin.textContent = `line ${line}`;
         origin.title = 'Show this line in the editor';
-        origin.addEventListener('click', () => showLine(line));
+        origin.addEventListener('click', () => editor?.showLine(line));
         entry.appendChild(origin);
       }
       list.appendChild(entry);
@@ -44,35 +44,8 @@
 
   // ---- editor -------------------------------------------------------------
 
-  function createEditor() {
-    if (typeof CodeMirror !== 'function') return null; // not downloaded yet, the banner offers to do so
-
-    const cm = CodeMirror.fromTextArea($('#editor'), {
-      mode: 'javascript',
-      theme: 'material-darker',
-      lineNumbers: true,
-      indentUnit: 2,
-      tabSize: 2,
-      matchBrackets: true,
-      autoCloseBrackets: true,
-      extraKeys: {
-        Tab: (cm) => cm.execCommand('indentMore'),
-        'Shift-Tab': (cm) => cm.execCommand('indentLess'),
-      },
-    });
-    cm.on('change', (cm, change) => {
-      if (change.origin !== 'setValue') onSketchEdited();
-    });
-    return cm;
-  }
-
-  function showLine(line) {
-    editor?.setCursor(line - 1, 0);
-    editor?.focus();
-  }
-
   function onSketchEdited() {
-    studio.setSketch(editor.getValue());
+    studio.setSketch(editor.text);
     clearTimeout(autoRefreshTimer);
     if ($('#opt-auto-refresh').checked)
       autoRefreshTimer = setTimeout(() => studio.refresh(), AUTO_REFRESH_DELAY_MSEC);
@@ -80,7 +53,7 @@
 
   function play() {
     clearTimeout(autoRefreshTimer);
-    if (editor) studio.setSketch(editor.getValue());
+    if (editor) studio.setSketch(editor.text);
     studio.play();
   }
 
@@ -259,15 +232,18 @@
     new QWebChannel(qt.webChannelTransport, (channel) => {
       studio = channel.objects.studio;
 
-      editor = createEditor();
-      editor?.setValue(studio.sketch);
+      // without the editor component, the banner offers to download it
+      if (window.SketchEditor) {
+        editor = SketchEditor.create($('#editor'), onSketchEdited);
+        editor.text = studio.sketch;
+      }
       connectControls();
       showPorts(studio.ports);
       showOptions();
       showState();
       showAssetsStatus();
 
-      studio.sketchChanged.connect(() => editor?.setValue(studio.sketch));
+      studio.sketchChanged.connect(() => { if (editor) editor.text = studio.sketch; });
       studio.portsChanged.connect(() => {
         // do not throw away what is being edited
         if ($('#ports-pending').hidden) showPorts(studio.ports);

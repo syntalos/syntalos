@@ -3,14 +3,9 @@
 <head>
   <meta charset="utf-8">
   <title>Syntalos p5.js Studio</title>
-  <link rel="stylesheet" href="sy-p5://assets/codemirror/codemirror.min.css">
-  <link rel="stylesheet" href="sy-p5://assets/codemirror/theme/material-darker.min.css">
   <link rel="stylesheet" href="sy-p5://app/studio/studio.css">
   <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
-  <script src="sy-p5://assets/codemirror/codemirror.min.js"></script>
-  <script src="sy-p5://assets/codemirror/mode/javascript/javascript.min.js"></script>
-  <script src="sy-p5://assets/codemirror/addon/edit/closebrackets.min.js"></script>
-  <script src="sy-p5://assets/codemirror/addon/edit/matchbrackets.min.js"></script>
+  <script src="sy-p5://assets/sketch-editor/sketch-editor.min.js"></script>
 </head>
 <body>
   <div id="toolbar">
@@ -28,11 +23,11 @@
 
   <div id="main">
     <div id="editor-pane">
-      <textarea id="editor" hidden></textarea>
       <div id="asset-banner" hidden>
         <span id="asset-banner-text"></span>
         <button id="btn-download">Download now</button>
       </div>
+      <div id="editor"></div>
     </div>
 
     <div id="sidebar">

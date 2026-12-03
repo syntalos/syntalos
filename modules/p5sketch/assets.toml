@@ -13,14 +13,10 @@ files = [
     { path = "p5.min.js", sha256 = "52f7ebada940f4dfdaf5aef0026e42ed15681d5c41d4f2cb819ba38b119fd9f2", size = 1066050 },
 ]
 
-[codemirror]
-version = "5.65.21"
-base_url = "https://cdnjs.cloudflare.com/ajax/libs/codemirror/{version}"
+# The editor of the Studio, a bundle of CodeMirror 6 that is built in its own repository.
+[sketch-editor]
+version = "0.1.0"
+base_url = "https://github.com/syntalos/p5sketch-web-libs/releases/download/v{version}"
 files = [
-    { path = "codemirror.min.js", sha256 = "d649a8d6bd5d0ca9bb3bef8212c9de6fa5599af3e3fe2898f94861dfe87bea7d", size = 173263 },
-    { path = "codemirror.min.css", sha256 = "22f18b4dec95cc981a96f8e69f61f595314162fd102ba401abcd20b0674d9846", size = 7648 },
-    { path = "mode/javascript/javascript.min.js", sha256 = "27000d6767ec22d01d40653edc948837e749ff9f65f765fe7d3ca526f9943da6", size = 17520 },
-    { path = "addon/edit/closebrackets.min.js", sha256 = "d48f92696b5cd5dc27055c73d1c34c4fa4e4e1e5e7b5baea58e5c23ca9777a36", size = 3565 },
-    { path = "addon/edit/matchbrackets.min.js", sha256 = "d0676055ec033a6f8f8f225b3fe47f8b6b2388e5beba4765d24152f106077806", size = 3120 },
-    { path = "theme/material-darker.min.css", sha256 = "d887fbedf8a98f09a7ec0af72b5160b25e1197ae421f8cadef1d8f44d25d08d1", size = 2317 },
+    { path = "sketch-editor.min.js", sha256 = "0ff866a34c16e7f1173db27d8a4aa58535576b8de0a02e427586356533da6217", size = 517328 },
 ]
