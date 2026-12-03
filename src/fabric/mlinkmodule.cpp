@@ -1537,6 +1537,9 @@ bool MLinkModule::runProcess()
     // ensure any existing process does not exist
     terminateProcess();
 
+    // a new worker does not know about the rate limits its predecessor asked for
+    d->inPortThrottle.clear();
+
     // reset connection, just in case we changed our ID
     try {
         resetConnection();
