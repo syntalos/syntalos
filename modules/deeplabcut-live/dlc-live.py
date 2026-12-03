@@ -6,6 +6,7 @@ import syntalos_mlink as syl
 
 from dlclive import DLCLive, Processor
 
+from PyQt6.QtCore import QSocketNotifier
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import (
     QApplication,
@@ -194,8 +195,19 @@ def main() -> int:
     syLink.on_start = mod.start
     syLink.on_stop = mod.stop
 
+    # have the Qt event loop tell us when Syntalos wants something from us
+    link_notifier = QSocketNotifier(syLink.event_fd, QSocketNotifier.Type.Read)
+
+    def process_link_events():
+        syLink.await_data(0)
+        if syLink.is_shutdown_pending:
+            app.quit()
+
+    link_notifier.activated.connect(process_link_events)
+
     # run the module!
-    syLink.await_data_forever(app.processEvents)
+    syLink.signal_idle()
+    app.exec()
 
     return 0
 

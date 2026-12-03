@@ -387,8 +387,10 @@ Key points:
 - `iport.on_data` is the preferred way to receive data via a callback.
 - `on_save_settings` / `on_load_settings` both receive a `baseDir: pathlib.Path` argument with the
    directory where the `.syct` file will be stored. Use this sparingly for external data.
-- If the module shows a Qt GUI, create the `QApplication` before calling `init_link()` and pass
-  `app.processEvents` to `await_data_forever()` so the GUI stays responsive.
+- If the module shows a Qt GUI, create the `QApplication` before calling `init_link()` and run
+  `app.exec()` instead of `await_data_forever()`: Watch `syLink.event_fd` with a `QSocketNotifier`,
+  call `syLink.await_data(0)` when it fires and quit once `syLink.is_shutdown_pending` is set.
+  `syLink.signal_idle()` has to be called before the event loop is started.
 
 ---
 

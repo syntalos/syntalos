@@ -19,6 +19,7 @@ import pathlib
 import sys
 import syntalos_mlink as syl
 
+from PyQt6.QtCore import QSocketNotifier
 from PyQt6.QtWidgets import (
     QApplication,
     QDialog,
@@ -225,9 +226,21 @@ def main() -> int:
     modLink.on_start = mod.start
     modLink.on_stop = mod.stop
 
-    # Signal initialization complete and run the event loop.
+    # Have the Qt event loop tell us when Syntalos wants something from us.
+    # Our callbacks are run from within await_data().
+    link_notifier = QSocketNotifier(modLink.event_fd, QSocketNotifier.Type.Read)
+
+    def process_link_events():
+        modLink.await_data(0)
+        if modLink.is_shutdown_pending:
+            app.quit()
+
+    link_notifier.activated.connect(process_link_events)
+
+    # Signal that initialization is complete, then run the event loop.
     # This call blocks until Syntalos requests a shutdown.
-    modLink.await_data_forever(app.processEvents)
+    modLink.signal_idle()
+    app.exec()
 
     return 0
 

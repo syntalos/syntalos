@@ -660,6 +660,22 @@ public:
     }
 
     /**
+     * Returns true if the module was asked to shut down.
+     */
+    bool isShutdownPending()
+    {
+        return m_slink->isShutdownPending();
+    }
+
+    /**
+     * Descriptor an external event loop can watch to learn when the link has to be serviced.
+     */
+    int eventFd()
+    {
+        return m_slink->eventFd();
+    }
+
+    /**
      * Single-shot data poll (for custom event loops).
      */
     void awaitData(int timeoutUsec)
@@ -2012,6 +2028,29 @@ PYBIND11_MODULE(syntalos_mlink, m)
             "\n"
             ":return: ``True`` while the run is in progress, ``False`` once a stop has been requested.\n"
             ":rtype: bool")
+        .def_property_readonly(
+            "is_shutdown_pending",
+            &PySyLinkManager::isShutdownPending,
+            "Check whether the module was asked to shut down.\n"
+            "\n"
+            "This is the case once Syntalos has requested a shutdown, or once the process has received\n"
+            "a termination signal. The link does not process anything anymore from then on, so a module\n"
+            "that runs its own event loop has to quit it. :meth:`await_data_forever` returns by itself.\n"
+            "\n"
+            ":return: ``True`` if the module should exit.\n"
+            ":rtype: bool")
+        .def_property_readonly(
+            "event_fd",
+            &PySyLinkManager::eventFd,
+            "File descriptor that becomes readable when the link has something to process.\n"
+            "\n"
+            "Use this to service the link from an event loop the module already has (Qt, asyncio, GLib, ...)\n"
+            "instead of blocking in :meth:`await_data_forever`: Watch the descriptor for readability, call\n"
+            "``await_data(0)`` whenever it is readable and check :attr:`is_shutdown_pending` afterwards.\n"
+            "\n"
+            "The descriptor belongs to the link. It must only be polled, never read from or closed.\n"
+            "\n"
+            ":rtype: int")
         .def_property(
             "allow_async_start",
             &PySyLinkManager::allowAsyncStart,
@@ -2047,7 +2086,8 @@ PYBIND11_MODULE(syntalos_mlink, m)
             &PySyLinkManager::signalIdle,
             "Signal IDLE (initialization complete) without entering the built-in event loop.\n"
             "\n"
-            "Call this before starting a custom loop with :meth:`await_data`.")
+            "Call this before starting a custom loop with :meth:`await_data`, or before running an\n"
+            "event loop that services the link via :attr:`event_fd`.")
         .def(
             "set_status_message",
             &PySyLinkManager::setStatusMessage,
