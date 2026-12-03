@@ -102,22 +102,22 @@ public:
     void startDownload();
 
 signals:
-    void statusChanged(Status status);
+    void statusChanged();
     void downloadProgress(const QString &message);
-    void downloadFinished(bool success, const QString &errorMessage);
+    void downloadFinished();
+    void downloadFailed(const QString &error);
 
 private:
     void verifyAll();
     void downloadNext();
     void onReplyFinished(QNetworkReply *reply);
-    void finishDownload(bool success, const QString &error);
+    void finishDownload(const std::expected<void, QString> &result);
 
     QList<WebAsset> m_assets;
     QList<WebAsset> m_queue;
     Status m_status{Status::MISSING};
     bool m_dialogOpen{false};
     QNetworkAccessManager *m_nam{nullptr};
-    QNetworkReply *m_activeReply{nullptr};
 };
 
 } // namespace Syntalos::P5

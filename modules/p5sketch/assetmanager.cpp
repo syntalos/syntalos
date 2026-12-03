@@ -133,16 +133,20 @@ void AssetManager::verifyAll()
             newStatus = Status::MISSING;
             break;
         }
-        if (!fileMatchesSha256(path, a.sha256Hex)) {
-            SY_LOG_WARNING(logAssets, "Web asset failed verification: {}", path.toStdString());
+        // keep looking for missing files, they matter more than damaged ones
+        if (!fileMatchesSha256(path, a.sha256Hex))
             newStatus = Status::CORRUPT;
-            // keep checking for missing files, as MISSING is the more actionable state
-        }
     }
-    if (newStatus != m_status) {
-        m_status = newStatus;
-        Q_EMIT statusChanged(m_status);
-    }
+    if (newStatus == m_status)
+        return;
+
+    if (newStatus == Status::CORRUPT)
+        SY_LOG_WARNING(
+            logAssets,
+            "Downloaded files in {} do not have the expected content.",
+            assetRootDir().toStdString());
+    m_status = newStatus;
+    Q_EMIT statusChanged();
 }
 
 AssetManager::Status AssetManager::status()
@@ -234,8 +238,7 @@ void AssetManager::startDownload()
             m_queue << a;
     }
     if (m_queue.isEmpty()) {
-        verifyAll();
-        Q_EMIT downloadFinished(true, {});
+        finishDownload({});
         return;
     }
 
@@ -245,14 +248,14 @@ void AssetManager::startDownload()
     }
 
     m_status = Status::DOWNLOADING;
-    Q_EMIT statusChanged(m_status);
+    Q_EMIT statusChanged();
     downloadNext();
 }
 
 void AssetManager::downloadNext()
 {
     if (m_queue.isEmpty()) {
-        finishDownload(true, {});
+        finishDownload({});
         return;
     }
 
@@ -264,24 +267,17 @@ void AssetManager::downloadNext()
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Syntalos-p5sketch"));
     // CDNs may serve slightly different bytes for some compressed encodings; always fetch the canonical file
     req.setRawHeader("Accept-Encoding", "identity");
-    m_activeReply = m_nam->get(req);
+    m_nam->get(req);
 }
 
 void AssetManager::onReplyFinished(QNetworkReply *reply)
 {
     reply->deleteLater();
-    if (reply != m_activeReply)
-        return;
-    m_activeReply = nullptr;
-
-    if (m_queue.isEmpty()) {
-        finishDownload(false, QStringLiteral("Internal error: download queue is empty."));
-        return;
-    }
     const auto asset = m_queue.takeFirst();
 
     if (reply->error() != QNetworkReply::NoError) {
-        finishDownload(false, QStringLiteral("Failed to download %1: %2").arg(asset.url, reply->errorString()));
+        finishDownload(
+            std::unexpected(QStringLiteral("Failed to download %1: %2").arg(asset.url, reply->errorString())));
         return;
     }
 
@@ -289,30 +285,37 @@ void AssetManager::onReplyFinished(QNetworkReply *reply)
     const auto hashHex = QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
     if (hashHex != asset.sha256Hex) {
         finishDownload(
-            false,
-            QStringLiteral("Checksum mismatch for %1 (expected %2, got %3). The download was discarded.")
-                .arg(asset.url, asset.sha256Hex, hashHex));
+            std::unexpected(
+                QStringLiteral("Checksum mismatch for %1 (expected %2, got %3). The download was discarded.")
+                    .arg(asset.url, asset.sha256Hex, hashHex)));
         return;
     }
 
     const auto path = filePath(asset);
     if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
-        finishDownload(false, QStringLiteral("Unable to create directory for %1").arg(path));
+        finishDownload(std::unexpected(QStringLiteral("Unable to create directory for %1").arg(path)));
         return;
     }
     QSaveFile f(path);
     if (!f.open(QIODevice::WriteOnly) || f.write(data) != data.size() || !f.commit()) {
-        finishDownload(false, QStringLiteral("Unable to write %1: %2").arg(path, f.errorString()));
+        finishDownload(std::unexpected(QStringLiteral("Unable to write %1: %2").arg(path, f.errorString())));
         return;
     }
 
     downloadNext();
 }
 
-void AssetManager::finishDownload(bool success, const QString &error)
+void AssetManager::finishDownload(const std::expected<void, QString> &result)
 {
     m_queue.clear();
     // check what we have now, this also leaves the DOWNLOADING state
     verifyAll();
-    Q_EMIT downloadFinished(success, error);
+
+    if (!result)
+        Q_EMIT downloadFailed(result.error());
+    else if (m_status == Status::READY)
+        Q_EMIT downloadFinished();
+    else
+        Q_EMIT downloadFailed(
+            QStringLiteral("Syntalos does not know which files to download, its installation is incomplete."));
 }

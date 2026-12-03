@@ -72,13 +72,11 @@ P5SketchModule::P5SketchModule(SyntalosLink *slink, const QString &moduleDir, QO
     m_studioBridge = new StudioBridge(this);
 
     connect(m_assets, &AssetManager::downloadProgress, this, &P5SketchModule::logInfo);
-    connect(m_assets, &AssetManager::downloadFinished, this, [this](bool success, const QString &error) {
-        if (!success) {
-            logError(error);
-            logInfo(m_assets->manualInstructions());
-            return;
-        }
-
+    connect(m_assets, &AssetManager::downloadFailed, this, [this](const QString &error) {
+        logError(error);
+        logInfo(m_assets->manualInstructions());
+    });
+    connect(m_assets, &AssetManager::downloadFinished, this, [this] {
         // the pages failed to load their scripts before, so they have to be loaded again
         logInfo(QStringLiteral("p5.js and the editor are available now."));
         if (m_studio)
