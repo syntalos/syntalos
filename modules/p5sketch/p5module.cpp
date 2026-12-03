@@ -410,11 +410,10 @@ void P5SketchModule::ensureStage()
         });
     connect(m_stage, &StageWindow::fullscreenChanged, m_studioBridge, &StudioBridge::stageFullscreenChanged);
     connect(m_stage, &WebWindow::closeRequested, this, [this] {
-        if (state() != ModuleState::RUNNING)
-            return;
-        // a hidden page is not drawn anymore, which would stall the sketch and its recording
-        m_stage->page()->setVisible(true);
-        logInfo(QStringLiteral("The Stage was closed, the sketch keeps running without it until the run ends."));
+        if (m_stage->isCloseBlocked())
+            logWarning(QStringLiteral(
+                "The Stage stays open during a run: a hidden sketch is not drawn, which "
+                "would stall it and its recording."));
     });
 
     updateWindowTitles();
@@ -510,8 +509,8 @@ void P5SketchModule::showStudio()
 
 void P5SketchModule::appendConsole(const QString &level, const QString &text, int line, const QString &source)
 {
-    QString src = source;
-    src.remove(QStringLiteral("sy-p5://sketch/"));
+    // only show the file name, not the whole URL
+    const auto src = QUrl(source).fileName();
     const auto origin = line > 0 ? QStringLiteral(" (%1:%2)").arg(src).arg(line) : QString();
 
     // the level is the one of the Studio console, so it is part of the message
@@ -742,6 +741,7 @@ void P5SketchModule::start()
     }
 
     SyntalosLinkModule::start();
+    m_stage->setCloseBlocked(true);
     sendTimeAnchor();
     m_anchorTimer.start();
     m_stageBridge->setRunning(true);
@@ -754,7 +754,7 @@ void P5SketchModule::stop()
     m_stageBridge->setRunning(false);
     m_frameSocket->clearPending();
     if (m_stage)
-        m_stage->page()->setVisible(m_stage->isVisible());
+        m_stage->setCloseBlocked(false);
 
     SyntalosLinkModule::stop();
     Q_EMIT m_studioBridge->stateChanged();
