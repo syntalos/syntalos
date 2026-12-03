@@ -102,12 +102,14 @@ public:
     QString sketchFilesPath() const;
     void openSketchFiles();
 
-    // what the sketch tells us
+    // data sent by the sketch
     void sendFromSketch(const QString &portId, const QVariant &value, bool withTime);
-    void setColumnsFromSketch(const QString &portId, const QStringList &columns);
-    void onSketchReady(const QSize &size, const QSize &pixelSize);
-    void onSketchError(const QString &message, int line);
-    void onCanvasResized(const QSize &size, const QSize &pixelSize);
+    void setColumnsFromSketch(int revision, const QString &portId, const QStringList &columns);
+
+    // reports of the sketch page, the revision tells stale pages apart
+    void onSketchReady(int revision, const QSize &size, const QSize &pixelSize);
+    void onSketchError(int revision, const QString &message, int line);
+    void onCanvasResized(int revision, const QSize &size, const QSize &pixelSize);
 
     /**
      * @brief Add a line to the Studio console and the log.
@@ -146,6 +148,7 @@ private:
      * For use in link callbacks, which can not return before something happened in the event loop.
      */
     void waitWhile(const std::function<bool()> &condition, int timeoutMsec);
+    bool isCurrentPage(int revision) const;
 
     void logInfo(const QString &text);
     void logWarning(const QString &text);

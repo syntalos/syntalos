@@ -554,11 +554,18 @@ void P5SketchModule::raiseSketchError(const QString &message)
         raiseError(message.toStdString());
 }
 
-void P5SketchModule::onSketchReady(const QSize &size, const QSize &pixelSize)
+bool P5SketchModule::isCurrentPage(int revision) const
 {
-    // a sketch that reported an error in setup() already is not ready, even if p5 carries on
-    onCanvasResized(size, pixelSize);
-    if (m_stageState != StageState::LOADING)
+    // a page that is being replaced may still send reports
+    return revision == m_sketchRevision;
+}
+
+void P5SketchModule::onSketchReady(int revision, const QSize &size, const QSize &pixelSize)
+{
+    onCanvasResized(revision, size, pixelSize);
+
+    // after an error in setup() the sketch is not ready, even if p5 carries on
+    if (!isCurrentPage(revision) || m_stageState != StageState::LOADING)
         return;
     m_stageState = StageState::READY;
 
@@ -569,8 +576,10 @@ void P5SketchModule::onSketchReady(const QSize &size, const QSize &pixelSize)
     Q_EMIT m_studioBridge->stateChanged();
 }
 
-void P5SketchModule::onSketchError(const QString &message, int line)
+void P5SketchModule::onSketchError(int revision, const QString &message, int line)
 {
+    if (!isCurrentPage(revision))
+        return;
     if (m_stageState == StageState::LOADING)
         m_stageState = StageState::FAILED;
     if (m_sketchError.isEmpty())
@@ -583,9 +592,9 @@ void P5SketchModule::onSketchError(const QString &message, int line)
     Q_EMIT m_studioBridge->stateChanged();
 }
 
-void P5SketchModule::onCanvasResized(const QSize &size, const QSize &pixelSize)
+void P5SketchModule::onCanvasResized(int revision, const QSize &size, const QSize &pixelSize)
 {
-    if (size.isEmpty() || pixelSize.isEmpty())
+    if (!isCurrentPage(revision) || size.isEmpty() || pixelSize.isEmpty())
         return;
 
     // captured frames have the pixel size, which is bigger than the canvas on scaled screens
@@ -939,8 +948,10 @@ void P5SketchModule::sendFromSketch(const QString &portId, const QVariant &value
         rejectSketchOutput(QStringLiteral("syntalos.send() to '%1': %2.").arg(portId, sent.error()));
 }
 
-void P5SketchModule::setColumnsFromSketch(const QString &portId, const QStringList &columns)
+void P5SketchModule::setColumnsFromSketch(int revision, const QString &portId, const QStringList &columns)
 {
+    if (!isCurrentPage(revision))
+        return;
     auto *port = outputPort(portId, BaseDataType::TableRow);
     if (!port) {
         rejectSketchOutput(QStringLiteral("syntalos.setColumns(): '%1' is not a TableRow output port.").arg(portId));

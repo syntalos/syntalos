@@ -85,24 +85,24 @@ void StageBridge::send(const QString &portId, const QVariant &value, bool withTi
     m_mod->sendFromSketch(portId, value, withTime);
 }
 
-void StageBridge::setColumns(const QString &portId, const QStringList &columns)
+void StageBridge::setColumns(int revision, const QString &portId, const QStringList &columns)
 {
-    m_mod->setColumnsFromSketch(portId, columns);
+    m_mod->setColumnsFromSketch(revision, portId, columns);
 }
 
-void StageBridge::sketchReady(int width, int height, int pixelWidth, int pixelHeight)
+void StageBridge::sketchReady(int revision, int width, int height, int pixelWidth, int pixelHeight)
 {
-    m_mod->onSketchReady(QSize(width, height), QSize(pixelWidth, pixelHeight));
+    m_mod->onSketchReady(revision, QSize(width, height), QSize(pixelWidth, pixelHeight));
 }
 
-void StageBridge::sketchError(const QString &message, int line)
+void StageBridge::sketchError(int revision, const QString &message, int line)
 {
-    m_mod->onSketchError(message, line);
+    m_mod->onSketchError(revision, message, line);
 }
 
-void StageBridge::canvasResized(int width, int height, int pixelWidth, int pixelHeight)
+void StageBridge::canvasResized(int revision, int width, int height, int pixelWidth, int pixelHeight)
 {
-    m_mod->onCanvasResized(QSize(width, height), QSize(pixelWidth, pixelHeight));
+    m_mod->onCanvasResized(revision, QSize(width, height), QSize(pixelWidth, pixelHeight));
 }
 
 void StageBridge::log(const QString &level, const QString &message, int line)

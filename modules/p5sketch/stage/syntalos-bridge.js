@@ -11,6 +11,9 @@
   const MSG_TO_PAGE = 1;
   const MSG_FROM_PAGE = 2;
 
+  // revision of the sketch this page shows, the module worker ignores reports from older pages
+  const REVISION = Number(new URLSearchParams(location.search).get('rev'));
+
   let bridge = null;        // the worker's StageBridge, once the channel is up
   let socket = null;        // carries the pixels
   let sketch = null;        // the p5 instance
@@ -41,7 +44,7 @@
 
   function reportError(error, line = 0) {
     failed = true;
-    bridge?.sketchError(error?.message ?? String(error), line || sketchLine(error?.stack));
+    bridge?.sketchError(REVISION, error?.message ?? String(error), line || sketchLine(error?.stack));
   }
 
   // Both listeners keep the browser from printing the error as well, we have reported it already.
@@ -245,7 +248,7 @@
   // the column names of a table output, for whatever receives or records its rows
   function setColumns(portId, names) {
     if (!Array.isArray(names)) usageError('syntalos.setColumns(): the column names have to be an array.');
-    else if (findPort(portId, 'out', false)) bridge?.setColumns(portId, names.map(String));
+    else if (findPort(portId, 'out', false)) bridge?.setColumns(REVISION, portId, names.map(String));
     else usageError(`syntalos.setColumns(): '${portId}' is not an output port for table rows.`);
   }
 
@@ -275,16 +278,17 @@
   function onSetupDone() {
     reportedCanvasSize = canvasSize().join('x');
     fitCanvas();
-    bridge?.sketchReady(...canvasSize());
+    bridge?.sketchReady(REVISION, ...canvasSize());
     // a sketch that is loaded during a run would never see it start otherwise
     if (running) callHandlers(startHandlers);
   }
 
   function onDrawDone() {
-    if (canvasSize().join('x') !== reportedCanvasSize) {
-      reportedCanvasSize = canvasSize().join('x');
+    const size = canvasSize().join('x');
+    if (size !== reportedCanvasSize) {
+      reportedCanvasSize = size;
       fitCanvas();
-      bridge?.canvasResized(...canvasSize());
+      bridge?.canvasResized(REVISION, ...canvasSize());
     }
     captureIfDue();
   }

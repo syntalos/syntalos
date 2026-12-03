@@ -60,10 +60,10 @@ public:
 
 public slots:
     void send(const QString &portId, const QVariant &value, bool withTime);
-    void setColumns(const QString &portId, const QStringList &columns);
-    void sketchReady(int width, int height, int pixelWidth, int pixelHeight);
-    void sketchError(const QString &message, int line);
-    void canvasResized(int width, int height, int pixelWidth, int pixelHeight);
+    void setColumns(int revision, const QString &portId, const QStringList &columns);
+    void sketchReady(int revision, int width, int height, int pixelWidth, int pixelHeight);
+    void sketchError(int revision, const QString &message, int line);
+    void canvasResized(int revision, int width, int height, int pixelWidth, int pixelHeight);
     void log(const QString &level, const QString &message, int line);
 
 signals:
