@@ -266,6 +266,8 @@ private slots:
         QCOMPARE(withDir(QStringLiteral("a/../..")), base.filesDir);
         QCOMPARE(withDir(QStringLiteral("/etc")), base.filesDir);
         QCOMPARE(withDir(QString()), base.filesDir);
+        QCOMPARE(withDir(QStringLiteral(".")), base.filesDir);
+        QCOMPARE(withDir(QStringLiteral("a/..")), base.filesDir);
     }
 
     void dataForSketch()

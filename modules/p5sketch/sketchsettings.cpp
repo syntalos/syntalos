@@ -213,7 +213,9 @@ SketchOptions SketchSettings::optionsFromVariant(const QVariantMap &m, const Ske
     QString filesDir = o.filesDir;
     read(QStringLiteral("files_dir"), filesDir);
     filesDir = QDir::cleanPath(filesDir.trimmed());
-    if (!filesDir.isEmpty() && QDir::isRelativePath(filesDir) && filesDir != ".."_L1 && !filesDir.startsWith("../"_L1))
+    const bool insideProject = !filesDir.isEmpty() && filesDir != "."_L1 && filesDir != ".."_L1
+                               && !filesDir.startsWith("../"_L1) && QDir::isRelativePath(filesDir);
+    if (insideProject)
         o.filesDir = filesDir;
 
     const auto mediaAccess = std::ranges::find(
