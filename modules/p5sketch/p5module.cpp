@@ -717,15 +717,18 @@ void P5SketchModule::announceOutputs()
         if (!port.out)
             continue;
 
+        // start from scratch, so column names the previous sketch set don't stick around
+        MetaStringMap metadata;
         if (port.def.typeId == BaseDataType::Frame) {
-            port.out->setMetadataValue("size", MetaSize(m_runFrameSize.width(), m_runFrameSize.height()));
-            port.out->setMetadataValue("framerate", static_cast<double>(o.captureFps));
+            metadata["size"] = MetaSize(m_runFrameSize.width(), m_runFrameSize.height());
+            metadata["framerate"] = static_cast<double>(o.captureFps);
         } else if (!port.outColumns.isEmpty()) {
             MetaArray header;
             for (const auto &column : port.outColumns)
                 header.push_back(column.toStdString());
-            port.out->setMetadataValue("table_header", header);
+            metadata["table_header"] = header;
         }
+        port.out->setMetadata(metadata);
         m_link->updateOutputPort(port.out);
     }
 }
