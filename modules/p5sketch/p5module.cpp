@@ -630,6 +630,11 @@ void P5SketchModule::onMediaPermissionRequested(QWebEnginePermission permission)
         break;
     }
 
+    // a sketch may ask for both at once, only ask the user once
+    m_mediaRequests.append(permission);
+    if (m_mediaRequests.size() > 1)
+        return;
+
     auto *box = new QMessageBox(
         QMessageBox::Question,
         QStringLiteral("Camera and microphone"),
@@ -639,16 +644,18 @@ void P5SketchModule::onMediaPermissionRequested(QWebEnginePermission permission)
         QMessageBox::Yes | QMessageBox::No,
         m_stage);
     box->setAttribute(Qt::WA_DeleteOnClose);
-    connect(box, &QMessageBox::finished, this, [this, box, permission]() mutable {
+    connect(box, &QMessageBox::finished, this, [this, box] {
         const bool allowed = box->clickedButton() == box->button(QMessageBox::Yes);
+        for (auto &request : std::exchange(m_mediaRequests, {})) {
+            if (allowed)
+                request.grant();
+            else
+                request.deny();
+        }
+
         auto options = m_settings.options;
         options.mediaAccess = allowed ? MediaAccess::ALLOWED : MediaAccess::DENIED;
         setOptions(options);
-
-        if (allowed)
-            permission.grant();
-        else
-            permission.deny();
     });
     box->open();
 }

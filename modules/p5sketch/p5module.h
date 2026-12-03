@@ -194,7 +194,8 @@ private:
     QString m_sketchError; /// first error of the sketch since it was loaded
     QString m_loadedSketch;
     int m_sketchRevision{0};
-    bool m_liveEdited{false}; /// the sketch was loaded again since the run was prepared
+    bool m_liveEdited{false}; /// reloaded since the run was prepared, its errors no longer fail the run
+    QList<QWebEnginePermission> m_mediaRequests; /// waiting for the answer of the user
 
     QSocketNotifier *m_linkNotifier;
     QTimer m_linkTimer;
