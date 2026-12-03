@@ -25,6 +25,7 @@
 #include <csignal>
 #include <cstring>
 #include <mutex>
+#include <cstdio>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/prctl.h>
@@ -98,6 +99,10 @@ std::unique_ptr<SyntalosLink> initSyntalosModuleLink(const ModuleInitOptions &op
     std::string syModuleId = getenvSafe("SYNTALOS_MODULE_ID");
     if (syModuleId.empty() || syModuleId.length() < 2)
         throw std::runtime_error("This module was not run by Syntalos, can not continue!");
+
+    // Our stdout is a pipe to Syntalos, which the C library would buffer in big blocks. Have every line
+    // sent on its own, so it shows up in the log when it is written and in order with stderr.
+    setvbuf(stdout, nullptr, _IOLBF, 0);
 
     // set the process name to the instance ID, to simplify identification in process trees
     if (optn.renameThread) {
