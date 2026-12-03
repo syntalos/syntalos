@@ -46,6 +46,8 @@ struct VideoCodecInfo {
     const char *presetOption = nullptr;
     const char *presetDefault = nullptr;
     const char *presetValues = nullptr;
+
+    int swMaxFps = 0; // highest framerate the software encoder accepts, 0 if it has no limit
 };
 
 // libx264 and libx265 use the same preset names ("placebo" is intentionally not offered)
@@ -110,6 +112,7 @@ inline constexpr VideoCodecInfo VIDEO_CODEC_INFO[] = {
      .presetOption = "preset",
      .presetDefault = "8",
      .presetValues = "0 1 2 3 4 5 6 7 8 9 10 11 12 13",
+     .swMaxFps = 240,
      },
     {
      .codec = VideoCodec::VP9,

@@ -744,9 +744,10 @@ void VideoWriter::initializeInternal()
                 .arg(videoCodecToString(d->codecProps.codec()).c_str())
                 .toStdString());
 
-    if (av_q2d(d->fps) > 240.0 && QString::fromUtf8(vcodec->name) == "libsvtav1")
+    if (!d->codecProps.useVaapi() && codecInfo->swMaxFps > 0 && av_q2d(d->fps) > codecInfo->swMaxFps)
         throw std::runtime_error(
-            QStringLiteral("Can not encode videos with a framerate higher than 240 FPS using the %1 encoder.")
+            QStringLiteral("Can not encode videos with a framerate higher than %1 FPS using the %2 encoder.")
+                .arg(codecInfo->swMaxFps)
                 .arg(vcodec->name)
                 .toStdString());
 
