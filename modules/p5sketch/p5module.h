@@ -146,6 +146,11 @@ private:
     void processLinkEvents();
 
     /**
+     * @brief Tell the Studio about a new module state, if there is one.
+     */
+    void updateStudioState();
+
+    /**
      * @brief Run the event loop until @p condition is false or the deadline has passed.
      *
      * For use in link callbacks, which can not return before something happened in the event loop.
@@ -208,6 +213,7 @@ private:
     QTimer m_linkTimer;
     QTimer m_anchorTimer;
     bool m_inLinkEvents{false};
+    ModuleState m_studioState{ModuleState::UNKNOWN}; /// the state the Studio was told about
     bool m_quitRequested{false};
 
     QSize m_canvasPixelSize;

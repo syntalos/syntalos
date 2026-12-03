@@ -6,6 +6,7 @@
 
   const $ = (selector) => document.querySelector(selector);
   const AUTO_REFRESH_DELAY_MSEC = 900;
+  const MAX_CONSOLE_LINES = 500; // same as the console history of the worker
 
   let studio = null;  // the worker's StudioBridge
   let editor = null;  // a SketchEditor, null while that component is not downloaded
@@ -27,7 +28,7 @@
       entry.className = `line ${level}`;
       entry.dataset.key = key;
       entry.textContent = text;
-      if (line > 0) {
+      if (line > 0 && source === 'sketch.js') {
         const origin = document.createElement('a');
         origin.textContent = `line ${line}`;
         origin.title = 'Show this line in the editor';
@@ -35,7 +36,7 @@
         entry.appendChild(origin);
       }
       list.appendChild(entry);
-      while (list.childElementCount > 500) list.firstChild.remove();
+      while (list.childElementCount > MAX_CONSOLE_LINES) list.firstChild.remove();
     }
 
     // do not pull the view away from somebody who is reading older lines
@@ -257,10 +258,15 @@
         $('#btn-fullscreen').textContent = studio.stageFullscreen ? 'Leave fullscreen' : 'Fullscreen';
       });
 
-      // what happened before this window was opened is of interest too
+      // Show the console output from before this window was opened. Lines that arrive
+      // before the history are contained in it, so they are skipped.
+      let historyShown = false;
+      studio.consoleMessage.connect((...entry) => {
+        if (historyShown) addConsoleLine(...entry);
+      });
       studio.consoleHistory((history) => {
         for (const entry of history) addConsoleLine(...entry);
-        studio.consoleMessage.connect(addConsoleLine);
+        historyShown = true;
       });
     });
   });

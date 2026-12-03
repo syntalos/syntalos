@@ -189,7 +189,7 @@ bool StudioBridge::portEditsPending() const
 
 void StudioBridge::appendConsole(const QString &level, const QString &text, int line, const QString &source)
 {
-    constexpr qsizetype MAX_HISTORY = 500;
+    constexpr qsizetype MAX_HISTORY = 500; // as many lines as the Studio console shows
 
     m_consoleHistory.append(QVariant(QVariantList{level, text, line, source}));
     if (m_consoleHistory.size() > MAX_HISTORY)

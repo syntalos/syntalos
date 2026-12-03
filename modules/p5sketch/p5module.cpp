@@ -132,9 +132,19 @@ void P5SketchModule::processLinkEvents()
     m_inLinkEvents = true;
     awaitData(0);
     m_inLinkEvents = false;
+    // the state mostly changes in the link callbacks
+    updateStudioState();
 
     if (m_link->isShutdownPending())
         shutdown();
+}
+
+void P5SketchModule::updateStudioState()
+{
+    if (state() == m_studioState)
+        return;
+    m_studioState = state();
+    Q_EMIT m_studioBridge->stateChanged();
 }
 
 void P5SketchModule::waitWhile(const std::function<bool()> &condition, const QDeadlineTimer &deadline)
@@ -476,7 +486,6 @@ void P5SketchModule::refreshSketch()
 
     loadSketch();
     m_liveEdited = true;
-    Q_EMIT m_studioBridge->stateChanged();
 }
 
 void P5SketchModule::stopSketch()
@@ -489,7 +498,6 @@ void P5SketchModule::stopSketch()
     }
     m_stage->page()->runJavaScript(QStringLiteral("window.syntalos?._stop();"));
     m_stageState = StageState::BLANK;
-    Q_EMIT m_studioBridge->stateChanged();
 }
 
 void P5SketchModule::showStage(bool fullscreen)
@@ -551,8 +559,10 @@ void P5SketchModule::raiseSketchError(const QString &message)
     // only the sketch the run was prepared with can fail the run
     if (m_liveEdited)
         return;
-    if (state() == ModuleState::READY || state() == ModuleState::RUNNING)
+    if (state() == ModuleState::READY || state() == ModuleState::RUNNING) {
         raiseError(message.toStdString());
+        updateStudioState();
+    }
 }
 
 bool P5SketchModule::isCurrentPage(int revision) const
@@ -574,7 +584,6 @@ void P5SketchModule::onSketchReady(int revision, const QSize &size, const QSize 
     if (pixelSize != size)
         text += QStringLiteral(", %1x%2 pixels on this screen").arg(pixelSize.width()).arg(pixelSize.height());
     logInfo(QStringLiteral("sketch ready (%1)").arg(text));
-    Q_EMIT m_studioBridge->stateChanged();
 }
 
 void P5SketchModule::onSketchError(int revision, const QString &message, int line)
@@ -590,7 +599,6 @@ void P5SketchModule::onSketchError(int revision, const QString &message, int lin
     raiseSketchError(
         line > 0 ? QStringLiteral("Sketch error in line %1: %2").arg(line).arg(message)
                  : QStringLiteral("Sketch error: %1").arg(message));
-    Q_EMIT m_studioBridge->stateChanged();
 }
 
 void P5SketchModule::onCanvasResized(int revision, const QSize &size, const QSize &pixelSize)
@@ -736,7 +744,8 @@ void P5SketchModule::announceOutputs()
 bool P5SketchModule::prepare()
 {
     ensureStage();
-    Q_EMIT m_studioBridge->stateChanged();
+    // the Studio shows that we are preparing, which can take a few seconds
+    updateStudioState();
     if (m_studioBridge->portEditsPending())
         logWarning(QStringLiteral("The changes in the ports panel were not applied, this run does not use them."));
 
@@ -747,7 +756,6 @@ bool P5SketchModule::prepare()
     });
     if (!prepared) {
         raiseError(prepared.error().toStdString());
-        Q_EMIT m_studioBridge->stateChanged();
         return false;
     }
 
@@ -791,7 +799,6 @@ void P5SketchModule::start()
     sendTimeAnchor();
     m_anchorTimer.start();
     m_stageBridge->setRunning(true);
-    Q_EMIT m_studioBridge->stateChanged();
 }
 
 void P5SketchModule::stop()
@@ -803,7 +810,6 @@ void P5SketchModule::stop()
         m_stage->setCloseBlocked(false);
 
     SyntalosLinkModule::stop();
-    Q_EMIT m_studioBridge->stateChanged();
 }
 
 void P5SketchModule::shutdown()
