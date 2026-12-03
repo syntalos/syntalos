@@ -313,7 +313,8 @@
     script.onload = () => {
       if (failed) return; // e.g. a syntax error, which has been reported already
       if (typeof window.setup !== 'function' && typeof window.draw !== 'function') {
-        reportError('The sketch has neither a setup() nor a draw() function.');
+        reportError('The sketch needs a setup() or a draw() function of its own. Sketches that create their p5 '
+          + 'object themselves ("instance mode") are not supported.');
         return;
       }
       sketch = new p5();

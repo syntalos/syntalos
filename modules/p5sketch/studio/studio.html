@@ -69,13 +69,12 @@
       <section>
         <h2>Recording</h2>
         <label class="check"><input type="checkbox" id="opt-capture"> Record the canvas as video</label>
-        <label>Port for the video <select id="opt-capture-port"></select></label>
+        <label>Send the video to <select id="opt-capture-port"></select></label>
         <label>Video frames per second <input type="number" id="opt-capture-fps" min="1" max="120"></label>
-        <label>Incoming frames per second, at most <input type="number" id="opt-frame-in-fps" min="1" max="120"></label>
       </section>
 
       <section>
-        <h2>Files</h2>
+        <h2>Sketch</h2>
         <p class="hint">Images, fonts, sounds and other files of the sketch are kept in a folder next to the project. The sketch loads them by name, like <code>loadImage('cat.png')</code>.</p>
         <label>Folder name <input type="text" id="opt-files-dir"></label>
         <p class="hint" id="files-path"></p>
@@ -87,6 +86,7 @@
             <option value="denied">Not allowed</option>
           </select>
         </label>
+        <label>Receive at most this many video frames per second <input type="number" id="opt-frame-in-fps" min="1" max="120"></label>
       </section>
 
       <section id="api-help">
@@ -105,7 +105,8 @@
               (like <code>'microseconds'</code> or <code>'index'</code>) and <code>meta.sampleRate</code> say what they are.</dd>
             <dt><code>syntalos.onFrame(port, (img, meta) =&gt; …)</code></dt>
             <dd>Receive video frames as <code>p5.Image</code>, with <code>meta</code> = <code>{index, timeUsec, width, height}</code>.
-              <code>syntalos.frame(port)</code> and <code>syntalos.frameMeta(port)</code> return the latest one.</dd>
+              <code>syntalos.frame(port)</code> and <code>syntalos.frameMeta(port)</code> return the latest one.
+              The image is used again for the next frame, <code>img.get()</code> makes a copy to keep.</dd>
             <dt><code>syntalos.send(port, value)</code></dt>
             <dd>Send to an output port: a table row (an array, or one value),
               a control command (<code>'start'</code>, <code>'pause'</code>, <code>'stop'</code>, <code>'step'</code>,
@@ -122,7 +123,7 @@
             <dd>Name the columns of a table output, like <code>['Time [µs]', 'Event', 'Value']</code>.
               Call it in <code>setup()</code>, the names are used from the next run on.</dd>
             <dt><code>syntalos.sendCanvas(port, source)</code></dt>
-            <dd>Send the canvas (or a <code>p5.Graphics</code>, if given) as a video frame. "Record the canvas as video" does this for you.</dd>
+            <dd>Send the canvas (or a <code>p5.Graphics</code> of the same size, if given) as a video frame. "Record the canvas as video" does this for you.</dd>
             <dt><code>syntalos.time()</code></dt>
             <dd>Time since the run started, -1 if there is none. It is only good to about a millisecond.</dd>
             <dt><code>syntalos.isRunning</code>, <code>syntalos.onStart(fn)</code>, <code>syntalos.onStop(fn)</code></dt>

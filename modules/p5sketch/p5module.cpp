@@ -88,7 +88,7 @@ P5SketchModule::P5SketchModule(SyntalosLink *slink, const QString &moduleDir, QO
     connect(m_frameSocket, &FrameSocketServer::frameReceived, this, &P5SketchModule::onFrameFromSketch);
     connect(m_frameSocket, &FrameSocketServer::warning, this, &P5SketchModule::logWarning);
     if (const auto started = m_frameSocket->start(); !started)
-        logError(QStringLiteral("Images can not be exchanged with the sketch: %1").arg(started.error()));
+        logError(QStringLiteral("Video frames can not be exchanged with the sketch: %1").arg(started.error()));
 
     m_anchorTimer.setInterval(1000);
     connect(&m_anchorTimer, &QTimer::timeout, this, &P5SketchModule::sendTimeAnchor);
@@ -1005,8 +1005,9 @@ void P5SketchModule::onFrameFromSketch(uint16_t portIndex, const cv::Mat &bgr)
         if (!m_captureSizeWarned) {
             m_captureSizeWarned = true;
             logWarning(QStringLiteral(
-                           "The canvas is %1x%2 now, but this run records it as %3x%4. No frames are "
-                           "recorded until the canvas has that size again.")
+                           "A frame for '%1' is %2x%3, but this run records the canvas as %4x%5. Frames of "
+                           "another size are left out.")
+                           .arg(port.def.id)
                            .arg(bgr.cols)
                            .arg(bgr.rows)
                            .arg(m_runFrameSize.width())
