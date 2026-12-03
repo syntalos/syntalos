@@ -50,11 +50,10 @@ static constexpr KindName<LineCommandKind> LINE_KIND_NAMES[] = {
     {LineCommandKind::CUSTOM,              "custom"_L1           },
 };
 
-template<typename Kind>
-static QString kindName(std::span<const KindName<Kind>> names, Kind kind)
+static QString controlKindName(ControlCommandKind kind)
 {
-    const auto it = std::ranges::find(names, kind, &KindName<Kind>::first);
-    return it != names.end() ? QString(it->second) : QStringLiteral("unknown");
+    const auto it = std::ranges::find(CONTROL_KIND_NAMES, kind, &KindName<ControlCommandKind>::first);
+    return it != std::end(CONTROL_KIND_NAMES) ? QString(it->second) : QStringLiteral("unknown");
 }
 
 template<typename Kind>
@@ -96,8 +95,8 @@ static QVariant fromLineReading(const LineReading &reading)
 static QVariant fromControlCommand(const ControlCommand &cmd)
 {
     return QVariantMap{
-        {QStringLiteral("kind"), kindName<ControlCommandKind>(CONTROL_KIND_NAMES, cmd.kind)},
-        {QStringLiteral("command"), QString::fromStdString(cmd.command)},
+        {QStringLiteral("kind"),         controlKindName(cmd.kind)                },
+        {QStringLiteral("command"),      QString::fromStdString(cmd.command)      },
         {QStringLiteral("durationMsec"), static_cast<qint64>(cmd.duration.count())},
     };
 }

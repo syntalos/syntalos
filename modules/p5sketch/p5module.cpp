@@ -344,7 +344,7 @@ void P5SketchModule::ensureWebProfile()
 
     m_schemeHandler = new SyP5SchemeHandler(m_moduleDir, this);
     m_profile->installUrlSchemeHandler(SyP5SchemeHandler::SCHEME, m_schemeHandler);
-    m_schemeHandler->setSketchFile(
+    m_schemeHandler->setStageFile(
         QStringLiteral("index.html"),
         readTextFile(QDir(m_moduleDir).filePath(QStringLiteral("stage/stage.html"))).toUtf8(),
         "text/html; charset=utf-8");
@@ -438,7 +438,7 @@ void P5SketchModule::loadSketch()
 {
     ensureStage();
 
-    m_schemeHandler->setSketchFile(
+    m_schemeHandler->setStageFile(
         QStringLiteral("sketch.js"),
         m_settings.sketch.toUtf8(),
         "application/javascript; charset=utf-8");
@@ -518,7 +518,8 @@ void P5SketchModule::appendConsole(const QString &level, const QString &text, in
     const auto src = QUrl(source).fileName();
     const auto origin = line > 0 ? QStringLiteral(" (%1:%2)").arg(src).arg(line) : QString();
 
-    // the level is the one of the Studio console, so it is part of the message
+    // log with the matching level, and repeat the level in the text:
+    // the scenario tests (p5sketch-smoketest.toml) match lines like "p5sketch: error: ..."
     const auto message = QStringLiteral("%1: %2%3").arg(level, text, origin).toStdString();
     if (level == QLatin1String("error"))
         SY_LOG_ERROR(logP5, "{}", message);

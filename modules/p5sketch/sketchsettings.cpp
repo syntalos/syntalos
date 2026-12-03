@@ -168,6 +168,17 @@ static constexpr MediaAccessName MEDIA_ACCESS_NAMES[] = {
     {MediaAccess::DENIED,  "denied"_L1 },
 };
 
+/**
+ * Read an option from the map, if it has the key.
+ */
+template<typename T>
+static void readOption(const QVariantMap &m, const QString &key, T &field)
+{
+    const auto it = m.constFind(key);
+    if (it != m.constEnd())
+        field = it->value<T>();
+}
+
 QVariantMap SketchSettings::optionsToVariant(const SketchOptions &o)
 {
     const auto mediaAccess = std::ranges::find(MEDIA_ACCESS_NAMES, o.mediaAccess, &MediaAccessName::first);
@@ -190,20 +201,14 @@ SketchOptions SketchSettings::optionsFromVariant(const QVariantMap &m, const Ske
 {
     SketchOptions o = base;
 
-    // options that are not in the map keep their value
-    const auto read = [&m](const QString &key, auto &field) {
-        const auto it = m.constFind(key);
-        if (it != m.constEnd())
-            field = it->template value<std::remove_reference_t<decltype(field)>>();
-    };
-    read(QStringLiteral("auto_refresh"), o.autoRefresh);
-    read(QStringLiteral("fullscreen"), o.fullscreen);
-    read(QStringLiteral("fullscreen_screen"), o.fullscreenScreen);
-    read(QStringLiteral("scale_to_fit"), o.scaleToFit);
-    read(QStringLiteral("capture_enabled"), o.captureEnabled);
-    read(QStringLiteral("capture_port"), o.capturePort);
-    read(QStringLiteral("capture_fps"), o.captureFps);
-    read(QStringLiteral("frame_in_max_fps"), o.frameInMaxFps);
+    readOption(m, QStringLiteral("auto_refresh"), o.autoRefresh);
+    readOption(m, QStringLiteral("fullscreen"), o.fullscreen);
+    readOption(m, QStringLiteral("fullscreen_screen"), o.fullscreenScreen);
+    readOption(m, QStringLiteral("scale_to_fit"), o.scaleToFit);
+    readOption(m, QStringLiteral("capture_enabled"), o.captureEnabled);
+    readOption(m, QStringLiteral("capture_port"), o.capturePort);
+    readOption(m, QStringLiteral("capture_fps"), o.captureFps);
+    readOption(m, QStringLiteral("frame_in_max_fps"), o.frameInMaxFps);
 
     o.capturePort = o.capturePort.trimmed();
     o.captureFps = std::clamp(o.captureFps, 1, 120);
@@ -211,7 +216,7 @@ SketchOptions SketchSettings::optionsFromVariant(const QVariantMap &m, const Ske
 
     // only accept a relative directory inside of the project
     QString filesDir = o.filesDir;
-    read(QStringLiteral("files_dir"), filesDir);
+    readOption(m, QStringLiteral("files_dir"), filesDir);
     filesDir = QDir::cleanPath(filesDir.trimmed());
     const bool insideProject = !filesDir.isEmpty() && filesDir != "."_L1 && filesDir != ".."_L1
                                && !filesDir.startsWith("../"_L1) && QDir::isRelativePath(filesDir);

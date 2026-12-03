@@ -52,9 +52,9 @@ public:
     explicit SyP5SchemeHandler(const QString &moduleDir, QObject *parent = nullptr);
 
     /**
-     * @brief Provide (or replace) an in-memory file at sy-p5://sketch/<path>
+     * @brief Provide (or replace) what sy-p5://sketch/<path> returns, e.g. the sketch itself.
      */
-    void setSketchFile(const QString &path, const QByteArray &content, const QByteArray &mimeType);
+    void setStageFile(const QString &path, const QByteArray &content, const QByteArray &mimeType);
 
     /**
      * @brief Set the directory with the files of the sketch, empty if there is none.
@@ -64,14 +64,14 @@ public:
     void requestStarted(QWebEngineUrlRequestJob *job) override;
 
 private:
-    struct SketchFile {
+    struct StageFile {
         QByteArray content;
         QByteArray mimeType;
     };
 
     QString m_moduleDir;
     QString m_sketchFilesDir;
-    QHash<QString, SketchFile> m_sketchFiles;
+    QHash<QString, StageFile> m_stageFiles;
 };
 
 } // namespace Syntalos::P5

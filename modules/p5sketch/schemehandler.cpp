@@ -53,9 +53,9 @@ SyP5SchemeHandler::SyP5SchemeHandler(const QString &moduleDir, QObject *parent)
 {
 }
 
-void SyP5SchemeHandler::setSketchFile(const QString &path, const QByteArray &content, const QByteArray &mimeType)
+void SyP5SchemeHandler::setStageFile(const QString &path, const QByteArray &content, const QByteArray &mimeType)
 {
-    m_sketchFiles.insert(path, SketchFile{content, mimeType});
+    m_stageFiles.insert(path, StageFile{content, mimeType});
 }
 
 void SyP5SchemeHandler::setSketchFilesDir(const QString &dir)
@@ -75,8 +75,8 @@ void SyP5SchemeHandler::requestStarted(QWebEngineUrlRequestJob *job)
     } else if (host == "assets"_L1) {
         baseDir = AssetManager::assetRootDir();
     } else if (host == "sketch"_L1) {
-        const auto file = m_sketchFiles.constFind(path);
-        if (file != m_sketchFiles.constEnd()) {
+        const auto file = m_stageFiles.constFind(path);
+        if (file != m_stageFiles.constEnd()) {
             auto *buf = new QBuffer(job);
             buf->setData(file->content);
             buf->open(QIODevice::ReadOnly);

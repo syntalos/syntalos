@@ -31,7 +31,6 @@
 #include "sketchsettings.h"
 
 class QDeadlineTimer;
-class QWebChannel;
 class QWebEngineProfile;
 
 namespace Syntalos::P5

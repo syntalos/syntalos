@@ -71,13 +71,17 @@
     try { return JSON.stringify(value); } catch { return String(value); }
   }
 
+  function logToStudio(level, args) {
+    bridge.log(level, args.map(formatValue).join(' '), sketchLine(new Error().stack));
+  }
+
   // Forward console output to the Studio, with the line of the sketch that printed it.
   // p5's print() ends up here as well.
   const CONSOLE_LEVELS = { log: 'info', info: 'info', debug: 'info', warn: 'warning', error: 'error' };
   for (const [method, level] of Object.entries(CONSOLE_LEVELS)) {
     const original = console[method].bind(console);
     console[method] = (...args) => {
-      if (bridge) bridge.log(level, args.map(formatValue).join(' '), sketchLine(new Error().stack));
+      if (bridge) logToStudio(level, args);
       else original(...args);
     };
   }
@@ -107,8 +111,10 @@
 
   // ---- ports --------------------------------------------------------------
 
+  // a port for video frames if isFrame is true, one for other data if it is false, any port if it is not given
   function findPort(id, direction, isFrame) {
-    return ports.find((p) => p.id === id && p.direction === direction && (p.type === 'Frame') === isFrame);
+    return ports.find(
+      (p) => p.id === id && p.direction === direction && (isFrame === undefined || (p.type === 'Frame') === isFrame));
   }
 
   function addHandler(handlers, what, portId, isFrame, handler) {
@@ -181,8 +187,8 @@
   }
 
   function sendCanvas(portId, source) {
-    const portIndex = ports.findIndex((p) => p.id === portId && p.direction === 'out' && p.type === 'Frame');
-    if (portIndex < 0) {
+    const port = findPort(portId, 'out', true);
+    if (!port) {
       usageError(`syntalos.sendCanvas(): '${portId}' is not a Frame output port.`);
       return false;
     }
@@ -212,7 +218,7 @@
     const header = new DataView(message.buffer);
     header.setUint32(0, MAGIC, true);
     header.setUint16(4, MSG_FROM_PAGE, true);
-    header.setUint16(6, portIndex, true);
+    header.setUint16(6, ports.indexOf(port), true);
     header.setUint32(24, width, true);
     header.setUint32(28, height, true);
     header.setUint32(32, 4, true);
@@ -239,7 +245,7 @@
 
   // with {time: true}, a table row gets the time of the master clock as its first cell
   function send(portId, value, { time = false } = {}) {
-    if (ports.some((p) => p.id === portId && p.direction === 'out')) bridge?.send(portId, value, time);
+    if (findPort(portId, 'out')) bridge?.send(portId, value, time);
     else usageError(`syntalos.send(): '${portId}' is not an output port. Ports are set up in the Studio.`);
   }
 
@@ -346,7 +352,7 @@
       event,
       setColumns,
       sendCanvas,
-      log(...args) { bridge?.log('info', args.map(formatValue).join(' '), sketchLine(new Error().stack)); },
+      log(...args) { if (bridge) logToStudio('info', args); },
       _stop: stopSketch,
     },
   });
