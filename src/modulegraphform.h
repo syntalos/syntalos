@@ -94,7 +94,7 @@ private:
     QMenu *m_modifiersMenu;
     QHash<ModuleModifier, QAction *> m_modifierActions;
 
-    QHash<QString, QPair<FlowGraphNode *, QString>> m_connMemory;
+    QMultiHash<QString, QPair<FlowGraphNode *, QString>> m_connMemory;
 
     // cache mapping an input port to its graph edge, used to update connection
     // "heat" (overload) indicators quickly without re-resolving the edge each time

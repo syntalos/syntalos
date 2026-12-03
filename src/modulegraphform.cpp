@@ -550,6 +550,25 @@ void ModuleGraphForm::on_modulePortConfigChanged()
     }
     auto node = m_modNodeMap.value(mod);
 
+    // If the module still has the ports we show and only changed their titles, there is
+    // nothing to rebuild, and all connections stay as they are.
+    QList<AbstractStreamPort *> modPorts;
+    for (const auto &iport : mod->inPorts())
+        modPorts.append(iport.get());
+    for (const auto &oport : mod->outPorts())
+        modPorts.append(oport.get());
+    const auto graphPorts = node->ports();
+    const bool samePorts = graphPorts.size() == modPorts.size()
+                           && std::ranges::all_of(graphPorts, [&](FlowGraphNodePort *port) {
+                                  return modPorts.contains(port->streamPort().get());
+                              });
+    if (samePorts) {
+        for (const auto &port : graphPorts)
+            port->setPortTitle(port->streamPort()->title());
+        node->updatePath();
+        return;
+    }
+
     // Re-read all port information in the rare event that the module decides to update ports
     // after it was created.
     // This usually happens only on user-configured modules and is pretty rare (so this function
@@ -557,14 +576,15 @@ void ModuleGraphForm::on_modulePortConfigChanged()
 
     // save maping of the old connections, so we can - possibly - restore them later
     for (const auto &port : node->ports()) {
+        const auto key = mod->name() + port->streamPort()->id();
+        m_connMemory.remove(key);
         for (const auto &conn : port->connects()) {
             auto otherPort = conn->port1();
             if (otherPort == port)
                 otherPort = conn->port2();
 
-            m_connMemory[mod->name() + port->streamPort()->id()] = qMakePair(
-                otherPort->portNode(),
-                otherPort->streamPort()->id());
+            // an output port can have many connections
+            m_connMemory.insert(key, qMakePair(otherPort->portNode(), otherPort->streamPort()->id()));
         }
     }
 
@@ -577,20 +597,14 @@ void ModuleGraphForm::on_modulePortConfigChanged()
 
     // restore connections for ports which have the same ID
     for (const auto &port : node->ports()) {
-        const auto pairing = m_connMemory.value(mod->name() + port->streamPort()->id());
-        if (pairing.first == nullptr)
-            continue;
-        const auto otherNode = pairing.first;
-        FlowGraphNodePort *otherPort = nullptr;
-        for (const auto &op : otherNode->ports()) {
-            if (op->streamPort()->id() == pairing.second) {
-                otherPort = op;
-                break;
+        for (const auto &pairing : m_connMemory.values(mod->name() + port->streamPort()->id())) {
+            for (const auto &otherPort : pairing.first->ports()) {
+                if (otherPort->streamPort()->id() == pairing.second) {
+                    ui->graphView->connectItems(port, otherPort);
+                    break;
+                }
             }
         }
-        if (otherPort == nullptr)
-            continue;
-        ui->graphView->connectItems(port, otherPort);
     }
 
     ui->graphView->updatePortTypeColors();
