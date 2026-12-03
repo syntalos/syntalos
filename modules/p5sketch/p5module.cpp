@@ -107,13 +107,8 @@ P5SketchModule::P5SketchModule(SyntalosLink *slink, const QString &moduleDir, QO
         SY_LOG_ERROR(logP5, "Failed to register default ports: {}", res.error().toStdString());
 
     // service the Syntalos link from the Qt event loop, whenever it has something for us
-    m_linkNotifier = new QSocketNotifier(m_link->eventFd(), QSocketNotifier::Read, this);
-    connect(m_linkNotifier, &QSocketNotifier::activated, this, &P5SketchModule::processLinkEvents);
-
-    // termination signals do not show up on the link's event descriptor
-    m_linkTimer.setInterval(250);
-    connect(&m_linkTimer, &QTimer::timeout, this, &P5SketchModule::processLinkEvents);
-    m_linkTimer.start();
+    auto *linkNotifier = new QSocketNotifier(m_link->eventFd(), QSocketNotifier::Read, this);
+    connect(linkNotifier, &QSocketNotifier::activated, this, &P5SketchModule::processLinkEvents);
 }
 
 P5SketchModule::~P5SketchModule()
@@ -126,12 +121,7 @@ P5SketchModule::~P5SketchModule()
 
 void P5SketchModule::processLinkEvents()
 {
-    // waitWhile() runs the event loop from within a link callback
-    if (m_inLinkEvents)
-        return;
-    m_inLinkEvents = true;
     awaitData(0);
-    m_inLinkEvents = false;
     // the state mostly changes in the link callbacks
     updateStudioState();
 
@@ -149,15 +139,17 @@ void P5SketchModule::updateStudioState()
 
 void P5SketchModule::waitWhile(const std::function<bool()> &condition, const QDeadlineTimer &deadline)
 {
-    // The link can not be serviced before its callback returns, so its descriptor stays readable.
-    // This would keep the event loop from ever sleeping.
-    m_linkNotifier->setEnabled(false);
-
-    // the link timer wakes us up often enough to notice the deadline
-    while (condition() && !deadline.hasExpired())
+    // Whatever changes the condition comes with an event of its own. The link stays quiet
+    // until its callback has returned, so only this timer gets us out at the deadline.
+    // A timer may fire a bit early, it is started again for the rest of the time then.
+    QTimer wakeUp;
+    wakeUp.setSingleShot(true);
+    wakeUp.setTimerType(Qt::PreciseTimer);
+    while (condition() && !deadline.hasExpired()) {
+        if (!wakeUp.isActive())
+            wakeUp.start(static_cast<int>(std::max<qint64>(deadline.remainingTime(), 1)));
         QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
-
-    m_linkNotifier->setEnabled(true);
+    }
 }
 
 const SketchSettings &P5SketchModule::settings() const

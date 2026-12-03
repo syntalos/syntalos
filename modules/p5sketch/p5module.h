@@ -31,7 +31,6 @@
 #include "sketchsettings.h"
 
 class QDeadlineTimer;
-class QSocketNotifier;
 class QWebChannel;
 class QWebEngineProfile;
 
@@ -143,6 +142,9 @@ private:
         LOADED,  /// done loading, m_sketchError tells whether the sketch failed
     };
 
+    /**
+     * @brief Service the link, whenever its descriptor tells us there is something to do.
+     */
     void processLinkEvents();
 
     /**
@@ -209,10 +211,7 @@ private:
     bool m_liveEdited{false}; /// reloaded since the run was prepared, its errors no longer fail the run
     QList<QWebEnginePermission> m_mediaRequests; /// waiting for the answer of the user
 
-    QSocketNotifier *m_linkNotifier;
-    QTimer m_linkTimer;
     QTimer m_anchorTimer;
-    bool m_inLinkEvents{false};
     ModuleState m_studioState{ModuleState::UNKNOWN}; /// the state the Studio was told about
     bool m_quitRequested{false};
 
