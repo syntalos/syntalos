@@ -63,7 +63,10 @@ P5SketchModule::P5SketchModule(SyntalosLink *slink, const QString &moduleDir, QO
     m_settings = SketchSettings::defaults(
         readTextFile(QDir(m_moduleDir).filePath(QStringLiteral("stage/default-sketch.js"))));
 
-    m_assets = new AssetManager(this);
+    const auto manifest = AssetManager::loadManifest(QDir(m_moduleDir).filePath(QStringLiteral("assets.toml")));
+    if (!manifest)
+        SY_LOG_ERROR(logP5, "{}", manifest.error().toStdString());
+    m_assets = new AssetManager(manifest.value_or({}), this);
     m_frameSocket = new FrameSocketServer(this);
     m_stageBridge = new StageBridge(this);
     m_studioBridge = new StudioBridge(this);
@@ -345,6 +348,10 @@ void P5SketchModule::ensureWebProfile()
 
     m_schemeHandler = new SyP5SchemeHandler(m_moduleDir, this);
     m_profile->installUrlSchemeHandler(SyP5SchemeHandler::SCHEME, m_schemeHandler);
+    m_schemeHandler->setSketchFile(
+        QStringLiteral("index.html"),
+        readTextFile(QDir(m_moduleDir).filePath(QStringLiteral("stage/stage.html"))).toUtf8(),
+        "text/html; charset=utf-8");
     updateSketchFilesDir();
 }
 
@@ -434,9 +441,6 @@ void P5SketchModule::loadSketch()
 {
     ensureStage();
 
-    auto page = readTextFile(QDir(m_moduleDir).filePath(QStringLiteral("stage/stage-template.html")));
-    page.replace(QStringLiteral("{{P5_VERSION}}"), m_assets->libVersion(QStringLiteral("p5")));
-    m_schemeHandler->setSketchFile(QStringLiteral("index.html"), page.toUtf8(), "text/html; charset=utf-8");
     m_schemeHandler->setSketchFile(
         QStringLiteral("sketch.js"),
         m_settings.sketch.toUtf8(),

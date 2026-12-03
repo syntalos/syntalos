@@ -1,0 +1,26 @@
+# Web components that are not shipped with Syntalos, the module downloads them on first use.
+#
+# To update a component, change its version, then replace the checksum and size of each of
+# its files with what these print:
+#   curl -sL -H 'Accept-Encoding: identity' <url> | sha256sum
+#   curl -sL -H 'Accept-Encoding: identity' <url> | wc -c
+# The URL of a file is the base URL of its component (with the version filled in) and its path.
+
+[p5]
+version = "2.4.0"
+base_url = "https://cdn.jsdelivr.net/npm/p5@{version}/lib"
+files = [
+    { path = "p5.min.js", sha256 = "52f7ebada940f4dfdaf5aef0026e42ed15681d5c41d4f2cb819ba38b119fd9f2", size = 1066050 },
+]
+
+[codemirror]
+version = "5.65.21"
+base_url = "https://cdnjs.cloudflare.com/ajax/libs/codemirror/{version}"
+files = [
+    { path = "codemirror.min.js", sha256 = "d649a8d6bd5d0ca9bb3bef8212c9de6fa5599af3e3fe2898f94861dfe87bea7d", size = 173263 },
+    { path = "codemirror.min.css", sha256 = "22f18b4dec95cc981a96f8e69f61f595314162fd102ba401abcd20b0674d9846", size = 7648 },
+    { path = "mode/javascript/javascript.min.js", sha256 = "27000d6767ec22d01d40653edc948837e749ff9f65f765fe7d3ca526f9943da6", size = 17520 },
+    { path = "addon/edit/closebrackets.min.js", sha256 = "d48f92696b5cd5dc27055c73d1c34c4fa4e4e1e5e7b5baea58e5c23ca9777a36", size = 3565 },
+    { path = "addon/edit/matchbrackets.min.js", sha256 = "d0676055ec033a6f8f8f225b3fe47f8b6b2388e5beba4765d24152f106077806", size = 3120 },
+    { path = "theme/material-darker.min.css", sha256 = "d887fbedf8a98f09a7ec0af72b5160b25e1197ae421f8cadef1d8f44d25d08d1", size = 2317 },
+]

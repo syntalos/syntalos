@@ -42,6 +42,7 @@ executable('p5sketch',
     gnu_symbol_visibility: 'hidden',
     dependencies: [
         syntalos_mlink_dep,
+        toml_dep,
         opencv_dep,
         qt_core_dep,
         qt_gui_dep,
@@ -55,6 +56,7 @@ executable('p5sketch',
 
 p5sketch_data = [
     'module.toml',
+    'assets.toml',
     'p5sketch.svg',
 ]
 foreach f : p5sketch_data

@@ -22,6 +22,7 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <expected>
 
 class QNetworkAccessManager;
 class QNetworkReply;
@@ -31,20 +32,15 @@ namespace Syntalos::P5
 {
 
 /**
- * @brief One third-party web asset (JavaScript library / stylesheet) that is fetched on demand.
+ * @brief One file of a web component (JavaScript library / stylesheet) that is fetched on demand.
  */
 struct WebAsset {
     QString lib;       /// short library name, e.g. "p5"
     QString version;   /// pinned version
     QString relPath;   /// path relative to the library directory, e.g. "p5.min.js"
     QString url;       /// download location
-    QString sha256Hex; /// expected SHA-256 of the file contents
-    qint64 size;       /// expected size in bytes (informational)
-
-    QString dirName() const
-    {
-        return lib + QLatin1Char('-') + version;
-    }
+    QString sha256Hex; /// expected SHA-256 of the file contents, in lower case
+    qint64 size{0};    /// expected size in bytes, to tell the user how much will be downloaded
 };
 
 /**
@@ -64,7 +60,12 @@ public:
         DOWNLOADING, /// download in progress
     };
 
-    explicit AssetManager(QObject *parent = nullptr);
+    /**
+     * @brief Read the list of files to fetch from the assets.toml of the module.
+     */
+    static std::expected<QList<WebAsset>, QString> loadManifest(const QString &fname);
+
+    explicit AssetManager(const QList<WebAsset> &assets, QObject *parent = nullptr);
 
     /// Root directory for all web assets (in the module cache dir, shared between module instances)
     static QString assetRootDir();

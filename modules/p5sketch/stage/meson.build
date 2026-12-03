@@ -1,7 +1,7 @@
 # Stage (sketch display) web page for the p5sketch module
 
 p5sketch_stage_data = [
-    'stage-template.html',
+    'stage.html',
     'syntalos-bridge.js',
     'default-sketch.js',
 ]
