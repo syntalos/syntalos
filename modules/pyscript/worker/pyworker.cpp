@@ -63,13 +63,27 @@ PyWorker::PyWorker(SyntalosLink *slink, QObject *parent)
     // signal that we are ready and done with initialization
     m_link->setState(ModuleState::IDLE);
 
-    // process incoming data, so we can react to incoming requests
+    // process incoming data whenever the link has some, so we can react to incoming requests
+    const auto processLinkEvents = [this]() {
+        m_link->awaitData(0);
+    };
+    m_linkNotifier = new QSocketNotifier(m_link->eventFd(), QSocketNotifier::Read, this);
+    connect(m_linkNotifier, &QSocketNotifier::activated, this, processLinkEvents);
+
+    // termination signals do not show up on the link's event descriptor
     m_evTimer = new QTimer(this);
-    m_evTimer->setInterval(0);
-    connect(m_evTimer, &QTimer::timeout, this, [this]() {
-        m_link->awaitData(125 * 1000);
-    });
+    m_evTimer->setInterval(250);
+    connect(m_evTimer, &QTimer::timeout, this, processLinkEvents);
     m_evTimer->start();
+}
+
+void PyWorker::setLinkServiced(bool enabled)
+{
+    m_linkNotifier->setEnabled(enabled);
+    if (enabled)
+        m_evTimer->start();
+    else
+        m_evTimer->stop();
 }
 
 void PyWorker::resetPyCallbacks()
@@ -186,7 +200,7 @@ void PyWorker::raiseError(const std::string &message)
     m_link->raiseError(message);
 
     // if we were running, ensure we are processing messages again
-    m_evTimer->start();
+    setLinkServiced(true);
 }
 
 bool PyWorker::loadPythonScript(const std::string &script, const fs::path &wdir)
@@ -400,7 +414,7 @@ void PyWorker::executePythonRunFn()
     m_link->setState(ModuleState::READY);
 
     // while we are not running, wait for the start signal
-    m_evTimer->stop();
+    setLinkServiced(false);
     while (!m_running) {
         m_link->awaitData(1 * 1000); // 1ms timeout
         QCoreApplication::processEvents();
@@ -413,7 +427,7 @@ void PyWorker::executePythonRunFn()
 
         if (m_link->state() == ModuleState::ERROR) {
             // bail out if any error was raised
-            m_evTimer->start();
+            setLinkServiced(true);
             return;
         }
     }
@@ -442,7 +456,7 @@ void PyWorker::executePythonRunFn()
     m_running = false;
 
     // ensure any pending emitted events are processed
-    m_evTimer->start();
+    setLinkServiced(true);
     qApp->processEvents();
 }
 

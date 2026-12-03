@@ -21,6 +21,7 @@
 
 #include <pybind11/pybind11.h>
 #include <QLoggingCategory>
+#include <QSocketNotifier>
 #include <QTimer>
 #define SY_DATACTL_NO_FRAMETYPE
 #include <syntalos-mlink>
@@ -60,7 +61,14 @@ protected:
     void setState(ModuleState state);
 
 private:
+    /**
+     * @brief Have the link serviced from the Qt event loop, or not, while we service it ourselves.
+     */
+    void setLinkServiced(bool enabled);
+
+private:
     SyntalosLink *m_link;
+    QSocketNotifier *m_linkNotifier;
     QTimer *m_evTimer;
 
     bool m_scriptLoaded;
