@@ -1,10 +1,10 @@
-# Web components that are not shipped with Syntalos, the module downloads them on first use.
+# Libraries that are not shipped with Syntalos, the module downloads them on first use.
 #
-# To update a component, change its version, then replace the checksum and size of each of
+# To update a library, change its version, then replace the checksum and size of each of
 # its files with what these print:
 #   curl -sL -H 'Accept-Encoding: identity' <url> | sha256sum
 #   curl -sL -H 'Accept-Encoding: identity' <url> | wc -c
-# The URL of a file is the base URL of its component (with the version filled in) and its path.
+# The URL of a file is the base URL of its library (with the version filled in) and its path.
 
 [p5]
 version = "2.4.0"

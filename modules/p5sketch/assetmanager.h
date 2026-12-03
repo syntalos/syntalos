@@ -32,7 +32,7 @@ namespace Syntalos::P5
 {
 
 /**
- * @brief One file of a web component (JavaScript library / stylesheet) that is fetched on demand.
+ * @brief One file of a JavaScript library that is fetched on demand.
  */
 struct WebAsset {
     QString lib;       /// short library name, e.g. "p5"
@@ -44,7 +44,7 @@ struct WebAsset {
 };
 
 /**
- * @brief Fetches and verifies the third-party web assets (p5.js, CodeMirror) on demand.
+ * @brief Fetches and verifies the libraries listed in assets.toml on demand.
  *
  * Nothing here blocks: the consent dialog and the downloads are asynchronous and driven by
  * the Qt event loop, so this can safely be used from within Syntalos link callbacks.
@@ -67,7 +67,7 @@ public:
 
     explicit AssetManager(const QList<WebAsset> &assets, QObject *parent = nullptr);
 
-    /// Root directory for all web assets (in the module cache dir, shared between module instances)
+    /// Directory the libraries are downloaded to, shared between all instances of the module
     static QString assetRootDir();
 
     QString filePath(const WebAsset &asset) const;

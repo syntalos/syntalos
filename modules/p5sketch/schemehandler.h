@@ -32,7 +32,7 @@ namespace Syntalos::P5
  *
  * URL layout:
  *  - sy-p5://app/<path>     files from the module directory (studio/, stage/)
- *  - sy-p5://assets/<path>  downloaded web components
+ *  - sy-p5://assets/<path>  downloaded libraries
  *  - sy-p5://sketch/<path>  the Stage page with the current sketch, and the files of the sketch
  *
  * The sketch has a host of its own, so it can load its files with relative URLs
