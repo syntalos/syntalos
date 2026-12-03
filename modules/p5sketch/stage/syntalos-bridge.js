@@ -222,14 +222,16 @@
   }
 
   function captureIfDue() {
-    if (!options.capture_enabled || !running) return;
+    // the options can be changed during a run, a port that was deselected is not an error of the sketch
+    if (!options.capture_enabled || !running || !findPort(options.capture_port, 'out', true)) return;
 
     // The canvas is drawn at the rate of the screen, which is rarely a multiple of the capture
-    // rate. Counting on from the time a frame was due keeps the rate right on average.
+    // rate. The next capture is scheduled from when this one was due, to keep the average rate.
+    // If we are more than one interval late, start over to not send missed frames in a burst.
     const now = performance.now();
     if (now < nextCaptureMsec) return;
     const intervalMsec = 1000 / options.capture_fps;
-    nextCaptureMsec = Math.max(nextCaptureMsec + intervalMsec, now - intervalMsec);
+    nextCaptureMsec = now - nextCaptureMsec > intervalMsec ? now + intervalMsec : nextCaptureMsec + intervalMsec;
     sendCanvas(options.capture_port);
   }
 
@@ -367,6 +369,8 @@
       bridge.runningChanged.connect((nowRunning) => {
         running = nowRunning;
         nextCaptureMsec = 0;
+        // timeAnchorChanged may only reach us after this, so take the new reading here
+        setClockAnchor(bridge.timeAnchor);
         callHandlers(running ? startHandlers : stopHandlers);
       });
       bridge.dataReceived.connect((portId, value, meta) => callHandlers(dataHandlers.get(portId), value, meta));
