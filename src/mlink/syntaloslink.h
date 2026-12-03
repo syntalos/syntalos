@@ -406,6 +406,9 @@ public:
      * be updated and returned instead. Trying to change the data type on an
      * existing port is an error.
      *
+     * Ports can not be changed while a run is active, and an error is returned
+     * in that case and nothing is changed.
+     *
      * @param id     Unique port identifier string.
      * @param title  Human-readable port title shown in the flow graph.
      * @param typeId Data type ID (e.g. DataType.Frame, DataType.TableRow).
@@ -424,6 +427,9 @@ public:
      * be updated and returned instead. Trying to change the data type on an
      * existing port is an error.
      *
+     * Ports can not be changed while a run is active, and an error is returned
+     * in that case and nothing is changed.
+     *
      * @param id       Unique port identifier string.
      * @param title    Human-readable port title shown in the flow graph.
      * @param typeId   Data type ID (e.g. DataType.Frame, DataType.TableRow).
@@ -436,18 +442,32 @@ public:
         BaseDataType::TypeId typeId,
         const MetaStringMap &metadata = {}) -> std::expected<std::shared_ptr<OutputPortInfo>, std::string>;
 
+    /**
+     * Send the settings of a port to Syntalos, after they were changed.
+     *
+     * This covers what a module may change at any time, like the metadata and dormant
+     * flag of an output port and the rate limit of an input port.
+     */
     void updateInputPort(const std::shared_ptr<InputPortInfo> &iport);
     void updateOutputPort(const std::shared_ptr<OutputPortInfo> &oport);
 
-    void removeInputPort(const std::shared_ptr<InputPortInfo> &iport);
-    void removeOutputPort(const std::shared_ptr<OutputPortInfo> &oport);
+    /**
+     * Remove a port from this module.
+     *
+     * The port can not be used afterwards. Ports can not be removed while a run is active:
+     * Syntalos refuses the removal then and an error is returned, the port stays intact
+     * and usable in that case.
+     */
+    auto removeInputPort(const std::shared_ptr<InputPortInfo> &iport) -> std::expected<void, std::string>;
+    auto removeOutputPort(const std::shared_ptr<OutputPortInfo> &oport) -> std::expected<void, std::string>;
 
     /**
      * @brief Drop all registered ports.
      *
      * This tears down every IPC publisher/subscriber and clears the port lists,
      * so the next round of registerInputPort() / registerOutputPort() calls starts
-     * from a clean slate.
+     * from a clean slate. Ports that Syntalos refuses to remove, because a run is
+     * active, are kept.
      */
     void resetPorts();
 

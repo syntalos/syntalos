@@ -1,0 +1,21 @@
+# "Port Changer" tries to add, rename and remove ports of its own once the run is active.
+# Syntalos has to refuse all of that and say so, and the module's ports have to keep working:
+# It only forwards rows to the table if every attempt was refused.
+[test]
+name = "MLink Port Changes Refused Test"
+project_file = "projects/mlink-port-changes-refused.syct"
+run_duration_sec = 6
+expected_exit_code = 0
+expected_stdout_contains = [
+    "engine: Module start order: Devel: DataSource ⇢ Port Changer ⇢ Rows",
+    "Refused to add output port 'added-out': Ports can not be changed during a run.",
+    "Refused to add input port 'added-in': Ports can not be changed during a run.",
+    "Refused to rename output port 'rows-out': Ports can not be changed during a run.",
+    "Refused to rename input port 'rows-in': Ports can not be changed during a run.",
+    "Refused to remove output port 'rows-out': Ports can not be changed during a run.",
+    "Refused to remove input port 'rows-in': Ports can not be changed during a run.",
+]
+
+[[test.expected_datasets]]
+name = "forwarded-rows"
+csv = { min_rows = 2 }

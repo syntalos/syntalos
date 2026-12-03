@@ -701,17 +701,18 @@ public:
     }
 
     /**
-     * Send a port change to master and block until acknowledged.
+     * Send a port change to master and block until it replied.
+     *
+     * Returns an error if the request could not be sent, or if master refused the change.
      */
-    void sendPortChangeData(IoxUntypedClient &clt, const ByteVector &data)
+    auto sendPortChangeData(IoxUntypedClient &clt, const ByteVector &data) -> std::expected<void, std::string>
     {
         auto maybeSlice = clt.loan_slice_uninit(static_cast<uint64_t>(data.size()));
         if (!maybeSlice.has_value()) {
-            SY_LOG_ERROR(
-                logSyLink,
-                "Failed to loan memory for port change request: {}",
-                iox2::bb::into<const char *>(maybeSlice.error()));
-            return;
+            return std::unexpected(
+                std::format(
+                    "Failed to loan memory for the request: {}",
+                    iox2::bb::into<const char *>(maybeSlice.error())));
         }
         auto rawSlice = std::move(maybeSlice).value();
         std::memmove(rawSlice.payload_mut().data(), data.data(), data.size());
@@ -721,8 +722,13 @@ public:
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
         while (true) {
             auto response = pending.receive().value();
-            if (response.has_value())
-                return;
+            if (response.has_value()) {
+                if (response->payload().success)
+                    return {};
+                return std::unexpected(
+                    "Syntalos refused the change. Ports can not be added, removed or renamed while a run "
+                    "is active, the log of Syntalos has the exact reason.");
+            }
             if (std::chrono::steady_clock::now() >= deadline) {
                 SY_LOG_ERROR(
                     logSyLink,
@@ -731,6 +737,41 @@ public:
             }
             std::this_thread::sleep_for(std::chrono::microseconds(25));
         }
+    }
+
+    /**
+     * Send the current state of an input port to master.
+     */
+    auto sendInputPortUpdate(const std::shared_ptr<InputPortInfo> &iport) -> std::expected<void, std::string>
+    {
+        InputPortChangeRequest ipc(PortAction::CHANGE);
+        ipc.id = iport->id();
+        ipc.title = iport->d->title;
+        ipc.dataTypeId = iport->d->dataTypeId;
+        ipc.metadata = iport->d->metadata;
+        ipc.throttleItemsPerSec = iport->d->throttleItemsPerSec;
+
+        const auto iportData = ipc.toBytes();
+        return sendPortChangeData(*cltInPortChange, iportData);
+    }
+
+    /**
+     * Send the current state of an output port to master.
+     */
+    auto sendOutputPortUpdate(const std::shared_ptr<OutputPortInfo> &oport) -> std::expected<void, std::string>
+    {
+        OutputPortChangeRequest opc(PortAction::CHANGE);
+        opc.id = oport->id();
+        opc.title = oport->d->title;
+        opc.dataTypeId = oport->dataTypeId();
+        opc.metadata = oport->d->metadata;
+        opc.dormant = oport->d->dormant;
+
+        const auto oportData = opc.toBytes();
+        auto res = sendPortChangeData(*cltOutPortChange, oportData);
+        if (res.has_value())
+            oport->d->dormantAnnounced = opc.dormant;
+        return res;
     }
 
     /**
@@ -1926,8 +1967,12 @@ auto SyntalosLink::registerInputPort(const std::string &id, const std::string &t
                     "Can not register input port. A port with ID '{}', but different data type, already exists.",
                     id));
         if (ip->title() != title) {
+            const auto oldTitle = ip->d->title;
             ip->d->title = title;
-            updateInputPort(ip);
+            if (auto res = d->sendInputPortUpdate(ip); !res.has_value()) {
+                ip->d->title = oldTitle;
+                return std::unexpected(std::format("Can not rename input port '{}': {}", id, res.error()));
+            }
         }
         return ip;
     }
@@ -1940,7 +1985,8 @@ auto SyntalosLink::registerInputPort(const std::string &id, const std::string &t
 
     // announce the new port to master
     const auto iportData = ipc.toBytes();
-    d->sendPortChangeData(*d->cltInPortChange, iportData);
+    if (auto res = d->sendPortChangeData(*d->cltInPortChange, iportData); !res.has_value())
+        return std::unexpected(std::format("Can not register input port '{}': {}", id, res.error()));
 
     // we need to rebuild the waitset
     d->markWaitSetDirty();
@@ -1973,7 +2019,15 @@ auto SyntalosLink::registerOutputPort(
                 std::format(
                     "Can not register output port. A port with ID '{}', but different data type, already exists.",
                     id));
-        op->d->title = title;
+        // the title is sent first: if Syntalos refuses it, the metadata must stay as it is as well
+        if (op->d->title != title) {
+            const auto oldTitle = op->d->title;
+            op->d->title = title;
+            if (auto res = d->sendOutputPortUpdate(op); !res.has_value()) {
+                op->d->title = oldTitle;
+                return std::unexpected(std::format("Can not rename output port '{}': {}", id, res.error()));
+            }
+        }
         op->d->metadata = metadata;
         updateOutputPort(op);
         return op;
@@ -1988,7 +2042,8 @@ auto SyntalosLink::registerOutputPort(
 
     // announce the new port to master
     const auto oportData = opc.toBytes();
-    d->sendPortChangeData(*d->cltOutPortChange, oportData);
+    if (auto res = d->sendPortChangeData(*d->cltOutPortChange, oportData); !res.has_value())
+        return std::unexpected(std::format("Can not register output port '{}': {}", id, res.error()));
 
     // we need to rebuild the waitset
     d->markWaitSetDirty();
@@ -2005,39 +2060,25 @@ auto SyntalosLink::registerOutputPort(
 
 void SyntalosLink::updateInputPort(const std::shared_ptr<InputPortInfo> &iport)
 {
-    InputPortChangeRequest ipc(PortAction::CHANGE);
-    ipc.id = iport->id();
-    ipc.title = iport->d->title;
-    ipc.dataTypeId = iport->d->dataTypeId;
-    ipc.metadata = iport->d->metadata;
-    ipc.throttleItemsPerSec = iport->d->throttleItemsPerSec;
-
-    const auto iportData = ipc.toBytes();
-    d->sendPortChangeData(*d->cltInPortChange, iportData);
+    if (auto res = d->sendInputPortUpdate(iport); !res.has_value())
+        SY_LOG_ERROR(logSyLink, "Failed to update input port '{}': {}", iport->id(), res.error());
 }
 
 void SyntalosLink::updateOutputPort(const std::shared_ptr<OutputPortInfo> &oport)
 {
-    OutputPortChangeRequest opc(PortAction::CHANGE);
-    opc.id = oport->id();
-    opc.title = oport->d->title;
-    opc.dataTypeId = oport->dataTypeId();
-    opc.metadata = oport->d->metadata;
-    opc.dormant = oport->d->dormant;
-
-    const auto oportData = opc.toBytes();
-    d->sendPortChangeData(*d->cltOutPortChange, oportData);
-    oport->d->dormantAnnounced = opc.dormant;
+    if (auto res = d->sendOutputPortUpdate(oport); !res.has_value())
+        SY_LOG_ERROR(logSyLink, "Failed to update output port '{}': {}", oport->id(), res.error());
 }
 
-void SyntalosLink::removeInputPort(const std::shared_ptr<InputPortInfo> &iport)
+auto SyntalosLink::removeInputPort(const std::shared_ptr<InputPortInfo> &iport) -> std::expected<void, std::string>
 {
     InputPortChangeRequest ipc(PortAction::REMOVE);
     ipc.id = iport->id();
 
-    // notify master
+    // notify master, the port stays as it is if it does not let it go
     const auto iportData = ipc.toBytes();
-    d->sendPortChangeData(*d->cltInPortChange, iportData);
+    if (auto res = d->sendPortChangeData(*d->cltInPortChange, iportData); !res.has_value())
+        return std::unexpected(std::format("Can not remove input port '{}': {}", iport->id(), res.error()));
 
     // reset our reference (it will not be usable afterwards)
     iport->d->ioxGuard.reset();
@@ -2047,16 +2088,18 @@ void SyntalosLink::removeInputPort(const std::shared_ptr<InputPortInfo> &iport)
 
     // forget the port, so a port with the same ID can be registered again later
     std::erase(d->inPortInfo, iport);
+    return {};
 }
 
-void SyntalosLink::removeOutputPort(const std::shared_ptr<OutputPortInfo> &oport)
+auto SyntalosLink::removeOutputPort(const std::shared_ptr<OutputPortInfo> &oport) -> std::expected<void, std::string>
 {
     OutputPortChangeRequest opc(PortAction::REMOVE);
     opc.id = oport->id();
 
+    // notify master, the port stays as it is if it does not let it go
     const auto oportData = opc.toBytes();
-    // notify master
-    d->sendPortChangeData(*d->cltOutPortChange, oportData);
+    if (auto res = d->sendPortChangeData(*d->cltOutPortChange, oportData); !res.has_value())
+        return std::unexpected(std::format("Can not remove output port '{}': {}", oport->id(), res.error()));
 
     // reset
     oport->d->ioxGuard.reset();
@@ -2065,6 +2108,7 @@ void SyntalosLink::removeOutputPort(const std::shared_ptr<OutputPortInfo> &oport
 
     // forget the port, so a port with the same ID can be registered again later
     std::erase(d->outPortInfo, oport);
+    return {};
 }
 
 void SyntalosLink::resetPorts()
@@ -2073,15 +2117,17 @@ void SyntalosLink::resetPorts()
     // WaitSet guards must be dropped before the publishers/subscribers they
     // guard are destroyed (iceoryx2 contract: guard must not outlive the WaitSet).
     // iterate over copies, as removing a port erases it from the list
+    // A port that Syntalos does not let go is kept, so both sides still agree on what exists.
     const auto outPorts = d->outPortInfo;
-    for (const auto &op : outPorts)
-        removeOutputPort(op);
+    for (const auto &op : outPorts) {
+        if (auto res = removeOutputPort(op); !res.has_value())
+            SY_LOG_WARNING(logSyLink, "{}", res.error());
+    }
     const auto inPorts = d->inPortInfo;
-    for (const auto &ip : inPorts)
-        removeInputPort(ip);
-
-    d->outPortInfo.clear();
-    d->inPortInfo.clear();
+    for (const auto &ip : inPorts) {
+        if (auto res = removeInputPort(ip); !res.has_value())
+            SY_LOG_WARNING(logSyLink, "{}", res.error());
+    }
 
     // request a WaitSet rebuild (already done by the port removal calls, this is just to be explicit)
     d->markWaitSetDirty();

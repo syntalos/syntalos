@@ -116,8 +116,9 @@ public:
         const TimeSyncStrategies &strategies,
         const microseconds_t &tolerance) = 0;
     virtual void syncOffsetChanged(const std::string &id, const microseconds_t &offset) = 0;
-    virtual void inputPortChangeRequested(const InputPortChangeRequest &req) = 0;
-    virtual void outputPortChangeRequested(const OutputPortChangeRequest &req) = 0;
+
+    virtual bool inputPortChangeRequested(const InputPortChangeRequest &req) = 0;
+    virtual bool outputPortChangeRequested(const OutputPortChangeRequest &req) = 0;
 
     /// The storage group the worker process may reserve names in
     virtual std::shared_ptr<EDLGroup> storageGroup() = 0;
@@ -270,10 +271,11 @@ public:
 
                 // deserialize
                 const auto pl = req->payload();
-                sink.inputPortChangeRequested(InputPortChangeRequest::fromMemory(pl.data(), pl.number_of_bytes()));
+                const auto applied = sink.inputPortChangeRequested(
+                    InputPortChangeRequest::fromMemory(pl.data(), pl.number_of_bytes()));
 
-                // always acknowledge so the worker never waits too long
-                replyDoneSlice(log, *req, true);
+                // always reply so the worker never waits too long, and tell it if we refused the change
+                replyDoneSlice(log, *req, applied);
             }
         }
 
@@ -286,10 +288,11 @@ public:
 
                 // deserialize
                 const auto pl = req->payload();
-                sink.outputPortChangeRequested(OutputPortChangeRequest::fromMemory(pl.data(), pl.number_of_bytes()));
+                const auto applied = sink.outputPortChangeRequested(
+                    OutputPortChangeRequest::fromMemory(pl.data(), pl.number_of_bytes()));
 
-                // always acknowledge so the worker never blocks indefinitely
-                replyDoneSlice(log, *req, true);
+                // always reply so the worker never blocks indefinitely, and tell it if we refused the change
+                replyDoneSlice(log, *req, applied);
             }
         }
 
@@ -390,6 +393,7 @@ struct MLinkRunWorker {
     Guarded<std::unique_ptr<MLinkControlChannel>> ctlSlot;
     std::vector<MLinkOutPortSub> outPortSubs;
     QHash<std::string, MLinkOutStreamInfo> outStreams;
+    QHash<std::string, QString> inPortTitles;
     std::shared_ptr<EDLGroup> storageGroup;
     QString moduleId;
     MainCallback<std::string, TimeSyncStrategies, microseconds_t> onSyncDetailsChanged;
@@ -441,28 +445,61 @@ public:
         w.onSyncOffsetChanged(id, offset);
     }
 
-    void inputPortChangeRequested(const InputPortChangeRequest &ipc) override
+    bool inputPortChangeRequested(const InputPortChangeRequest &ipc) override
     {
+        if (ipc.action != PortAction::CHANGE) {
+            LOG_WARNING(
+                w.mod.log,
+                "Refused to {} input port '{}': Ports can not be changed during a run.",
+                ipc.action == PortAction::ADD ? "add" : "remove",
+                ipc.id);
+            return false;
+        }
+
+        const auto it = w.inPortTitles.constFind(ipc.id);
+        if (it == w.inPortTitles.constEnd()) {
+            LOG_WARNING(w.mod.log, "Refused to change input port '{}': We have no such port.", ipc.id);
+            return false;
+        }
+
         // a changed rate limit is applied by the worker immediately, and by us for the next run
-        if (ipc.action == PortAction::CHANGE)
-            w.onInputThrottleChanged(QString::fromStdString(ipc.id), ipc.throttleItemsPerSec);
-        else
-            LOG_WARNING(w.mod.log, "Input port change request ignored: No changes are allowed.");
+        w.onInputThrottleChanged(QString::fromStdString(ipc.id), ipc.throttleItemsPerSec);
+
+        if (*it != QString::fromStdString(ipc.title)) {
+            LOG_WARNING(w.mod.log, "Refused to rename input port '{}': Ports can not be changed during a run.", ipc.id);
+            return false;
+        }
+        return true;
     }
 
-    void outputPortChangeRequested(const OutputPortChangeRequest &opc) override
+    bool outputPortChangeRequested(const OutputPortChangeRequest &opc) override
     {
-        if (opc.action == PortAction::ADD) {
-            LOG_WARNING(w.mod.log, "Output port addition ignored: No changes are allowed.");
-        } else if (opc.action == PortAction::REMOVE) {
-            LOG_WARNING(w.mod.log, "Output port removal ignored: No changes are allowed.");
-        } else if (opc.action == PortAction::CHANGE) {
-            const auto it = w.outStreams.constFind(opc.id);
-            if (it == w.outStreams.constEnd())
-                return;
-            it->stream->setMetadata(opc.metadata);
-            it->stream->setCommonMetadata(w.moduleId, w.mod.moduleName(), it->portTitle);
+        if (opc.action != PortAction::CHANGE) {
+            LOG_WARNING(
+                w.mod.log,
+                "Refused to {} output port '{}': Ports can not be changed during a run.",
+                opc.action == PortAction::ADD ? "add" : "remove",
+                opc.id);
+            return false;
         }
+
+        const auto it = w.outStreams.constFind(opc.id);
+        if (it == w.outStreams.constEnd()) {
+            LOG_WARNING(w.mod.log, "Refused to change output port '{}': We have no such port.", opc.id);
+            return false;
+        }
+        it->stream->setMetadata(opc.metadata);
+        it->stream->setCommonMetadata(w.moduleId, w.mod.moduleName(), it->portTitle);
+
+        // a stream that is no port of the module anymore has no title we could compare
+        if (!it->portTitle.isNull() && it->portTitle != QString::fromStdString(opc.title)) {
+            LOG_WARNING(
+                w.mod.log,
+                "Refused to rename output port '{}': Ports can not be changed during a run.",
+                opc.id);
+            return false;
+        }
+        return true;
     }
 
     std::shared_ptr<EDLGroup> storageGroup() override
@@ -627,7 +664,7 @@ public:
     LoadSettingsRequest settingsReq;
     bool moduleNameApplied = false; // True if the worker acknowledged the current module name
 
-    bool portChangesAllowed = true;
+    bool portChangesAllowed = true;     // false while this module is prepared for a run or running
     bool dormantChangesAllowed = false; // true only while the worker prepares a run
     QHash<std::string, std::shared_ptr<VarStreamInputPort>> inPortIdMap;
     QHash<QString, uint> inPortThrottle; /// rate limits the worker asked for, by port ID
@@ -711,31 +748,66 @@ public:
     }
 
     /**
+     * Whether the worker may add, remove or rename ports right now.
+     */
+    bool canChangePorts() const
+    {
+        // a module that sits out a run is never prepared, but its ports must not change either
+        return portChangesAllowed && q->state() != ModuleState::DORMANT;
+    }
+
+    /**
      * Give an existing port the title the worker has for it.
+     *
+     * Returns false if the port has a different title and we could not change it.
      */
     template<typename T>
-    void applyPortTitle(const std::shared_ptr<T> &port, const std::string &title)
+    bool applyPortTitle(const std::shared_ptr<T> &port, const std::string &title)
     {
         const auto newTitle = QString::fromStdString(title);
-        if (!port || !portChangesAllowed || port->title() == newTitle)
-            return;
+        if (!port)
+            return false;
+        if (port->title() == newTitle)
+            return true;
+        if (!canChangePorts())
+            return false;
         port->setTitle(newTitle);
         q->updateCommonStreamMetadata();
         Q_EMIT q->portConfigurationUpdated();
+        return true;
     }
 
-    void inputPortChangeRequested(const InputPortChangeRequest &ipc) override
+    bool inputPortChangeRequested(const InputPortChangeRequest &ipc) override
     {
-        // only used when the next run is prepared, so this is fine at any time
-        if (ipc.action == PortAction::ADD || ipc.action == PortAction::CHANGE)
-            inPortThrottle[QString::fromStdString(ipc.id)] = ipc.throttleItemsPerSec;
+        const auto portId = QString::fromStdString(ipc.id);
 
         if (ipc.action == PortAction::CHANGE) {
-            applyPortTitle(q->inPortById(QString::fromStdString(ipc.id)), ipc.title);
-        } else if (!portChangesAllowed) {
-            LOG_WARNING(log, "Input port change request ignored: No changes are allowed.");
-        } else if (ipc.action == PortAction::ADD) {
-            const auto portId = QString::fromStdString(ipc.id);
+            const auto iport = q->inPortById(portId);
+            if (!iport) {
+                LOG_WARNING(log, "Refused to change input port '{}': We have no such port.", ipc.id);
+                return false;
+            }
+
+            // only used when the next run is prepared, so this is fine at any time
+            inPortThrottle[portId] = ipc.throttleItemsPerSec;
+
+            if (!applyPortTitle(iport, ipc.title)) {
+                LOG_WARNING(log, "Refused to rename input port '{}': Ports can not be changed during a run.", ipc.id);
+                return false;
+            }
+            return true;
+        }
+
+        if (!canChangePorts()) {
+            LOG_WARNING(
+                log,
+                "Refused to {} input port '{}': Ports can not be changed during a run.",
+                ipc.action == PortAction::ADD ? "add" : "remove",
+                ipc.id);
+            return false;
+        }
+
+        if (ipc.action == PortAction::ADD) {
             const auto portTitle = QString::fromStdString(ipc.title);
             auto iport = q->inPortById(portId);
             if (iport && iport->dataTypeId() != ipc.dataTypeId) {
@@ -746,54 +818,26 @@ public:
                 iport = q->registerInputPortByTypeId(ipc.dataTypeId, portId, portTitle);
             applyPortTitle(iport, ipc.title);
             inPortIdMap[ipc.id] = iport;
+            inPortThrottle[portId] = ipc.throttleItemsPerSec;
         } else if (ipc.action == PortAction::REMOVE) {
-            q->removeInPortById(QString::fromStdString(ipc.id));
+            q->removeInPortById(portId);
             inPortIdMap.remove(ipc.id);
-            inPortThrottle.remove(QString::fromStdString(ipc.id));
+            inPortThrottle.remove(portId);
         }
+        return true;
     }
 
-    void outputPortChangeRequested(const OutputPortChangeRequest &opc) override
+    bool outputPortChangeRequested(const OutputPortChangeRequest &opc) override
     {
-        const auto action = opc.action;
-        if (action == PortAction::ADD) {
-            if (!portChangesAllowed) {
-                LOG_WARNING(log, "Output port addition ignored: No changes are allowed.");
-            } else {
-                // only register a new output port if we don't have one with that ID already
-                const auto portId = QString::fromStdString(opc.id);
-                const auto portTitle = QString::fromStdString(opc.title);
-                auto oport = q->outPortById(portId);
-                std::shared_ptr<VariantDataStream> ostream;
-                if (oport) {
-                    if (oport->dataTypeId() != opc.dataTypeId) {
-                        q->removeOutPortById(portId);
-                        oport = nullptr;
-                    } else {
-                        ostream = oport->streamVar();
-                    }
-                }
-                if (!ostream)
-                    ostream = q->registerOutputPortByTypeId(opc.dataTypeId, portId, portTitle);
-                else
-                    applyPortTitle(oport, opc.title);
-                ostream->setMetadata(opc.metadata);
-                outPortIdMap[opc.id] = ostream;
-            }
-        } else if (action == PortAction::REMOVE) {
-            if (!portChangesAllowed) {
-                LOG_WARNING(log, "Output port removal ignored: No changes are allowed.");
-            } else {
-                q->removeOutPortById(QString::fromStdString(opc.id));
-                outPortIdMap.remove(opc.id);
-            }
-        } else if (action == PortAction::CHANGE) {
-            applyPortTitle(q->outPortById(qstr(opc.id)), opc.title);
+        const auto portId = QString::fromStdString(opc.id);
+
+        if (opc.action == PortAction::CHANGE) {
+            const auto oport = q->outPortById(portId);
 
             std::shared_ptr<VariantDataStream> ostream;
             if (outPortIdMap.contains(opc.id))
                 ostream = outPortIdMap.value(opc.id);
-            else if (auto oport = q->outPortById(qstr(opc.id)))
+            else if (oport)
                 ostream = oport->streamVar();
             if (ostream) {
                 ostream->setMetadata(opc.metadata);
@@ -804,7 +848,54 @@ public:
                 if (dormantChangesAllowed)
                     ostream->setDormant(opc.dormant);
             }
+
+            if (!oport) {
+                // a stream that is no port of the module anymore has no title we could change
+                if (ostream)
+                    return true;
+                LOG_WARNING(log, "Refused to change output port '{}': We have no such port.", opc.id);
+                return false;
+            }
+            if (!applyPortTitle(oport, opc.title)) {
+                LOG_WARNING(log, "Refused to rename output port '{}': Ports can not be changed during a run.", opc.id);
+                return false;
+            }
+            return true;
         }
+
+        if (!canChangePorts()) {
+            LOG_WARNING(
+                log,
+                "Refused to {} output port '{}': Ports can not be changed during a run.",
+                opc.action == PortAction::ADD ? "add" : "remove",
+                opc.id);
+            return false;
+        }
+
+        if (opc.action == PortAction::ADD) {
+            // only register a new output port if we don't have one with that ID already
+            const auto portTitle = QString::fromStdString(opc.title);
+            auto oport = q->outPortById(portId);
+            std::shared_ptr<VariantDataStream> ostream;
+            if (oport) {
+                if (oport->dataTypeId() != opc.dataTypeId) {
+                    q->removeOutPortById(portId);
+                    oport = nullptr;
+                } else {
+                    ostream = oport->streamVar();
+                }
+            }
+            if (!ostream)
+                ostream = q->registerOutputPortByTypeId(opc.dataTypeId, portId, portTitle);
+            else
+                applyPortTitle(oport, opc.title);
+            ostream->setMetadata(opc.metadata);
+            outPortIdMap[opc.id] = ostream;
+        } else if (opc.action == PortAction::REMOVE) {
+            q->removeOutPortById(portId);
+            outPortIdMap.remove(opc.id);
+        }
+        return true;
     }
 
     std::shared_ptr<EDLGroup> storageGroup() override
@@ -1540,6 +1631,10 @@ bool MLinkModule::runProcess()
     // a new worker does not know about the rate limits its predecessor asked for
     d->inPortThrottle.clear();
 
+    // a worker that replaces one which died during a run has to be able to register its ports
+    d->portChangesAllowed = true;
+    d->dormantChangesAllowed = false;
+
     // reset connection, just in case we changed our ID
     try {
         resetConnection();
@@ -1983,12 +2078,16 @@ bool MLinkModule::prepare(const RunInfo &info)
         if (!outStreams.contains(it.key()))
             outStreams.insert(it.key(), MLinkOutStreamInfo{it.value(), QString()});
     }
+    QHash<std::string, QString> inPortTitles;
+    for (const auto &iport : inPorts())
+        inPortTitles.insert(iport->id().toStdString(), iport->title());
 
     setWorker(
         MLinkRunWorker{
             .ctlSlot = d->ctlSlot,
             .outPortSubs = std::move(d->outPortSubs),
             .outStreams = std::move(outStreams),
+            .inPortTitles = std::move(inPortTitles),
             .storageGroup = storageGroup(),
             .moduleId = id(),
             .onSyncDetailsChanged = mainCallback([this](
