@@ -33,10 +33,13 @@ namespace Syntalos::P5
  * URL layout:
  *  - sy-p5://app/<path>     files from the module directory (studio/, stage/)
  *  - sy-p5://assets/<path>  downloaded libraries
- *  - sy-p5://sketch/<path>  the Stage page with the current sketch, and the files of the sketch
+ *  - sy-p5://sketch/<path>  the Stage page (index.html), the sketch (sketch.js) and the Web Worker
+ *                           for video frames (frame-socket.js), then the files of the sketch
  *
  * The sketch has a host of its own, so it can load its files with relative URLs
- * like loadImage('cat.png').
+ * like loadImage('cat.png'). A Web Worker must come from the host of its page, which is
+ * why frame-socket.js is served from there as well. These built-in names win over files
+ * of the sketch with the same name.
  */
 class SyP5SchemeHandler : public QWebEngineUrlSchemeHandler
 {

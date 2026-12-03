@@ -44,14 +44,14 @@ using namespace Syntalos::P5;
 
 SY_DEFINE_LOG_CATEGORY(logP5, "p5sketch");
 
-static QString readTextFile(const QString &path)
+static QByteArray readModuleFile(const QString &moduleDir, const QString &relPath)
 {
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        SY_LOG_ERROR(logP5, "Unable to read {}: {}", path.toStdString(), f.errorString().toStdString());
+    QFile f(QDir(moduleDir).filePath(relPath));
+    if (!f.open(QIODevice::ReadOnly)) {
+        SY_LOG_ERROR(logP5, "Unable to read {}: {}", f.fileName().toStdString(), f.errorString().toStdString());
         return {};
     }
-    return QString::fromUtf8(f.readAll());
+    return f.readAll();
 }
 
 P5SketchModule::P5SketchModule(SyntalosLink *slink, const QString &moduleDir, QObject *parent)
@@ -61,7 +61,7 @@ P5SketchModule::P5SketchModule(SyntalosLink *slink, const QString &moduleDir, QO
       m_moduleDir(moduleDir)
 {
     m_settings = SketchSettings::defaults(
-        readTextFile(QDir(m_moduleDir).filePath(QStringLiteral("stage/default-sketch.js"))));
+        QString::fromUtf8(readModuleFile(m_moduleDir, QStringLiteral("stage/default-sketch.js"))));
 
     const auto manifest = AssetManager::loadManifest(QDir(m_moduleDir).filePath(QStringLiteral("assets.toml")));
     if (!manifest)
@@ -381,8 +381,13 @@ void P5SketchModule::ensureWebProfile()
     m_profile->installUrlSchemeHandler(SyP5SchemeHandler::SCHEME, m_schemeHandler);
     m_schemeHandler->setStageFile(
         QStringLiteral("index.html"),
-        readTextFile(QDir(m_moduleDir).filePath(QStringLiteral("stage/stage.html"))).toUtf8(),
+        readModuleFile(m_moduleDir, QStringLiteral("stage/stage.html")),
         "text/html; charset=utf-8");
+    // a page can only start a Web Worker from its own host
+    m_schemeHandler->setStageFile(
+        QStringLiteral("frame-socket.js"),
+        readModuleFile(m_moduleDir, QStringLiteral("stage/frame-socket.js")),
+        "application/javascript; charset=utf-8");
     updateSketchFilesDir();
 }
 

@@ -14,8 +14,9 @@
   // revision of the sketch this page shows, the module worker ignores reports from older pages
   const REVISION = Number(new URLSearchParams(location.search).get('rev'));
 
-  let bridge = null;        // the worker's StageBridge, once the channel is up
-  let socket = null;        // carries the pixels
+  let bridge = null;        // the module worker's StageBridge, once the channel is up
+  let frameWorker = null;   // a Web Worker with the connection that carries the pixels
+  let canSendFrame = false; // the connection is open and the previous frame has left
   let sketch = null;        // the p5 instance
   let ports = [];
   let options = {};
@@ -133,10 +134,13 @@
 
   function connectSocket(url) {
     if (!url) return;
-    socket = new WebSocket(url);
-    socket.binaryType = 'arraybuffer';
-    socket.onmessage = (ev) => onFrameMessage(ev.data);
-    socket.onerror = () => console.error('The connection for images could not be established.');
+    frameWorker = new Worker('frame-socket.js');
+    frameWorker.onmessage = ({ data }) => {
+      if (data instanceof ArrayBuffer) onFrameMessage(data);
+      else if (data === 'error') console.error('The connection for video frames could not be established.');
+      else canSendFrame = true; // 'open' or 'sent'
+    };
+    frameWorker.postMessage(url);
   }
 
   function onFrameMessage(buffer) {
@@ -192,8 +196,8 @@
       usageError(`syntalos.sendCanvas(): '${portId}' is not a Frame output port.`);
       return false;
     }
-    // if the worker has not taken the previous frame yet, this one is skipped
-    if (socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount > 0) return false;
+    // skip this frame while the Web Worker is still sending the previous one
+    if (!canSendFrame) return false;
 
     const canvas = canvasOf(source);
     const width = canvas?.width;
@@ -223,7 +227,8 @@
     header.setUint32(28, height, true);
     header.setUint32(32, 4, true);
     message.set(pixels, HEADER_SIZE);
-    socket.send(message);
+    canSendFrame = false;
+    frameWorker.postMessage(message.buffer, [message.buffer]);
     return true;
   }
 

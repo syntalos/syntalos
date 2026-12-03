@@ -3,6 +3,7 @@
 p5sketch_stage_data = [
     'stage.html',
     'syntalos-bridge.js',
+    'frame-socket.js',
     'default-sketch.js',
 ]
 foreach f : p5sketch_stage_data
