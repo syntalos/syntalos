@@ -103,6 +103,8 @@ void StageWindow::changeEvent(QEvent *event)
 {
     WebWindow::changeEvent(event);
     if (event->type() == QEvent::WindowStateChange) {
+        // after leaving fullscreen, the window would keep the size of the screen
+        fitToCanvas();
         m_leaveFullscreen->setEnabled(isFullScreen());
         Q_EMIT fullscreenChanged(isFullScreen());
     }
