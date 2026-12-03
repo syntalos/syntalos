@@ -22,6 +22,7 @@
 #include "modconfig.h"
 #include <glib.h>
 #include <algorithm>
+#include <atomic>
 #include <csignal>
 #include <cstring>
 #include <mutex>
@@ -61,12 +62,89 @@ void iterateDefaultMainContextNonBlocking()
     }
 }
 
+constexpr int TERM_SIGNALS[] = {SIGINT, SIGTERM};
+
+// Readable once this process was asked to terminate. A signal handler can only
+// reach global state, so the descriptor is shared by all links and never closed.
+std::atomic<int> g_termSignalFd{-1};
+std::atomic<pid_t> g_termSignalFdOwner{0};
+std::atomic<bool> g_termSignalReceived{false};
+struct sigaction g_prevTermActions[std::size(TERM_SIGNALS)];
+
+void termSignalHandler(int signum, siginfo_t *info, void *context)
+{
+    const int savedErrno = errno;
+
+    g_termSignalReceived.store(true);
+    // a forked child shares the descriptor with us, but its signals are not ours
+    if (getpid() == g_termSignalFdOwner.load()) {
+        const uint64_t one = 1;
+        [[maybe_unused]] const auto ret = ::write(g_termSignalFd.load(), &one, sizeof(one));
+    }
+
+    // iceoryx2 still has to learn about the signal, to interrupt a blocking wait
+    for (size_t i = 0; i < std::size(TERM_SIGNALS); i++) {
+        if (TERM_SIGNALS[i] != signum)
+            continue;
+        const auto &prev = g_prevTermActions[i];
+        if (prev.sa_flags & SA_SIGINFO) {
+            if (prev.sa_sigaction)
+                prev.sa_sigaction(signum, info, context);
+        } else if (prev.sa_handler != SIG_DFL && prev.sa_handler != SIG_IGN) {
+            prev.sa_handler(signum);
+        }
+    }
+
+    errno = savedErrno;
+}
+
 } // namespace
 
 namespace Syntalos
 {
 
 SY_DEFINE_LOG_CATEGORY(logSyLink, "sylink");
+
+/**
+ * Descriptor that becomes readable when a termination signal arrives, or -1 on failure.
+ *
+ * The WaitSet only reports a termination request to somebody who waits on it, which
+ * an external event loop that watches SyntalosLink::eventFd() does not do.
+ */
+static int termSignalFd()
+{
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        if (fd < 0) {
+            SY_LOG_ERROR(logSyLink, "Failed to create eventfd for termination signals: {}", strerror(errno));
+            return;
+        }
+        g_termSignalFd.store(fd);
+        g_termSignalFdOwner.store(getpid());
+
+        // iceoryx2 would otherwise replace our handlers the first time it is used
+        initIoxSignalHandlers();
+        for (size_t i = 0; i < std::size(TERM_SIGNALS); i++) {
+            auto &prev = g_prevTermActions[i];
+            sigaction(TERM_SIGNALS[i], nullptr, &prev);
+
+            // we only add to what the previous handler does, so we keep its settings
+            struct sigaction sa = {};
+            sa.sa_sigaction = termSignalHandler;
+            sa.sa_mask = prev.sa_mask;
+            sa.sa_flags = (prev.sa_flags & SA_RESTART) | SA_SIGINFO;
+            if (sigaction(TERM_SIGNALS[i], &sa, nullptr) != 0)
+                SY_LOG_ERROR(
+                    logSyLink,
+                    "Failed to install handler for SIG{}: {}",
+                    sigabbrev_np(TERM_SIGNALS[i]),
+                    strerror(errno));
+        }
+    });
+
+    return g_termSignalFd.load();
+}
 
 /**
  * Safely receive from a subscriber on the client.
@@ -457,6 +535,20 @@ public:
         if (epollFd < 0)
             throw std::runtime_error(std::format("Failed to create epoll instance for the link: {}", strerror(errno)));
         watchFd(postEventFdNum);
+        if (const int fd = termSignalFd(); fd >= 0)
+            watchFd(fd);
+
+        // what we hand out is a second epoll instance around the first one,
+        // so we can hide all events at once while the link is serviced
+        linkEventFd = epoll_create1(EPOLL_CLOEXEC);
+        if (linkEventFd < 0)
+            throw std::runtime_error(std::format("Failed to create epoll instance for the link: {}", strerror(errno)));
+        epoll_event ev{};
+        ev.events = EPOLLIN;
+        ev.data.fd = epollFd;
+        if (epoll_ctl(linkEventFd, EPOLL_CTL_ADD, epollFd, &ev) < 0)
+            throw std::runtime_error(
+                std::format("Failed to set up the event descriptor of the link: {}", strerror(errno)));
 
         // the WaitSet does not exist yet, the first awaitData() call creates it
         markWaitSetDirty();
@@ -464,9 +556,35 @@ public:
 
     ~Private()
     {
+        if (linkEventFd >= 0)
+            ::close(linkEventFd);
         if (epollFd >= 0)
             ::close(epollFd);
     }
+
+    /**
+     * Marks the link as being serviced for as long as it exists.
+     */
+    struct ServiceScope {
+        explicit ServiceScope(Private &priv)
+            : d(priv)
+        {
+            d.serviceDepth++;
+            d.updateEventFdMask();
+        }
+
+        ~ServiceScope()
+        {
+            d.serviceDepth--;
+            d.updateEventFdMask();
+        }
+
+        ServiceScope(const ServiceScope &) = delete;
+        ServiceScope &operator=(const ServiceScope &) = delete;
+
+    private:
+        Private &d;
+    };
 
     std::optional<iox2::Node<iox2::ServiceType::Ipc>> node;
     std::string modId;
@@ -519,6 +637,12 @@ public:
     // Mirrors the attachments of the WaitSet, see SyntalosLink::eventFd()
     int epollFd = -1;
     std::vector<int> watchedFds;
+
+    // The descriptor we hand out, it reports the events of epollFd unless they are masked
+    int linkEventFd = -1;
+    bool eventFdMasked = false;
+    // Greater than one if a callback of ours waits for data itself
+    int serviceDepth = 0;
 
     // WaitSet to efficiently wait for messages from master
     std::optional<IoxWaitSet> waitSet;
@@ -702,6 +826,43 @@ public:
         // an external event loop only learns about new file descriptors once
         // the WaitSet was rebuilt, so it has to call into the link again
         wakeUp();
+    }
+
+    /**
+     * Hide the events of the link from an external event loop while they are taken care of.
+     *
+     * A callback of ours may run that event loop (a modal dialog, processEvents()), which must
+     * neither call into the link again nor spin on a descriptor that can not be serviced yet.
+     */
+    void updateEventFdMask()
+    {
+        // A pending shutdown is reported for as long as the link exists, no matter who noticed it,
+        // so the owner of the event loop learns about it even if it was not the one who called us.
+        // Nothing reads the descriptor anymore from here on.
+        if (shutdownPending && serviceDepth == 0)
+            wakeUp();
+
+        const bool mask = serviceDepth > 0;
+        if (mask == eventFdMasked)
+            return;
+
+        epoll_event ev{};
+        ev.events = mask ? 0U : static_cast<uint32_t>(EPOLLIN);
+        ev.data.fd = epollFd;
+        if (epoll_ctl(linkEventFd, EPOLL_CTL_MOD, epollFd, &ev) < 0) {
+            SY_LOG_ERROR(logSyLink, "Failed to update the event descriptor of the link: {}", strerror(errno));
+            return;
+        }
+        eventFdMasked = mask;
+    }
+
+    /**
+     * Treat a termination signal as a shutdown request.
+     */
+    void checkTermSignal()
+    {
+        if (g_termSignalReceived.load())
+            shutdownPending = true;
     }
 
     void watchFd(int fd)
@@ -1384,8 +1545,11 @@ void SyntalosLink::processPendingControl()
 
 void SyntalosLink::awaitData(int timeoutUsec, const std::function<void()> &eventFn)
 {
+    const Private::ServiceScope serviceScope(*d);
+
     // If a shutdown request was processed, we should die ASAP and this function
     // should no longer run - otherwise we may block forever and get killed
+    d->checkTermSignal();
     if (d->shutdownPending)
         return;
 
@@ -1418,6 +1582,7 @@ void SyntalosLink::awaitData(int timeoutUsec, const std::function<void()> &event
     // Helper: inspect the WaitSet run-result and trigger a clean shutdown when
     // IOX reports that SIGTERM/SIGINT was received
     auto handleRunResult = [this](const iox2::bb::Expected<iox2::WaitSetRunResult, iox2::WaitSetRunError> &res) {
+        d->checkTermSignal();
         if (!res.has_value())
             return;
         const auto r = res.value();
@@ -1447,6 +1612,13 @@ void SyntalosLink::awaitData(int timeoutUsec, const std::function<void()> &event
     } else {
         handleRunResult(
             d->waitSet->wait_and_process_once_with_timeout(onEvent, iox2::bb::Duration::from_micros(timeoutUsec)));
+
+        // An external event loop is only woken up for events, so a port drop that was deferred above
+        // can not wait for the next call. It also must not happen below a WaitSet iteration that is
+        // still running, which is the case if one of our callbacks called us.
+        if (d->serviceDepth == 1)
+            d->processPendingIPortReset();
+
         if (eventFn)
             eventFn();
     }
@@ -1454,6 +1626,8 @@ void SyntalosLink::awaitData(int timeoutUsec, const std::function<void()> &event
 
 void SyntalosLink::awaitDataForever(const std::function<void()> &eventFn, int intervalUsec)
 {
+    const Private::ServiceScope serviceScope(*d);
+
     if (d->waitSetDirty)
         d->rebuildWaitSet();
 
@@ -1496,6 +1670,7 @@ void SyntalosLink::awaitDataForever(const std::function<void()> &eventFn, int in
         const auto r = res.value();
         if (r == iox2::WaitSetRunResult::Interrupt || r == iox2::WaitSetRunResult::TerminationRequest)
             d->shutdownPending = true;
+        d->checkTermSignal();
 
         // call external event function
         if (eventFn)
@@ -1524,7 +1699,7 @@ void SyntalosLink::postToLinkThread(std::function<void()> fn)
 
 int SyntalosLink::eventFd() const
 {
-    return d->epollFd;
+    return d->linkEventFd;
 }
 
 ModuleState SyntalosLink::state() const
@@ -1540,6 +1715,7 @@ bool SyntalosLink::isShutdownPending() const
 void SyntalosLink::setShutdownPending(bool pending)
 {
     d->shutdownPending = pending;
+    d->updateEventFdMask();
 }
 
 void SyntalosLink::setState(ModuleState state)

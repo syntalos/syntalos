@@ -19,6 +19,7 @@
 
 #include <QtTest>
 #include <atomic>
+#include <csignal>
 #include <poll.h>
 #include <thread>
 #include <syntalos-mlink>
@@ -227,6 +228,56 @@ private slots:
         QVERIFY(called);
 
         QVERIFY(!readable(50));
+
+        // while the link is serviced, its events are hidden from the event loop,
+        // even if new work arrives in the meantime
+        bool readableInCallback = true;
+        bool nestedCalled = false;
+        slink->postToLinkThread([&] {
+            slink->postToLinkThread([&] {
+                nestedCalled = true;
+            });
+            readableInCallback = readable(50);
+        });
+        QVERIFY(readable(1000));
+        slink->awaitData(0);
+        QVERIFY(!readableInCallback);
+
+        // the work that was left over shows up again once the link is idle
+        if (!nestedCalled)
+            QVERIFY(readable(1000));
+        QVERIFY(drain());
+        QVERIFY(nestedCalled);
+    }
+
+    // NOTE: Has to be the last test, the process counts as terminating once it ran.
+    void eventFdTerminationSignal()
+    {
+        const auto instanceId = QStringLiteral("test-evsig-%1").arg(QCoreApplication::applicationPid());
+        qputenv("SYNTALOS_MODULE_ID", instanceId.toUtf8());
+        auto slink = initSyntalosModuleLink();
+        qunsetenv("SYNTALOS_MODULE_ID");
+
+        const int fd = slink->eventFd();
+        auto readable = [fd](int timeoutMsec) {
+            pollfd pfd{fd, POLLIN, 0};
+            return poll(&pfd, 1, timeoutMsec) == 1;
+        };
+
+        for (int i = 0; i < 20 && readable(0); i++)
+            slink->awaitData(0);
+        QVERIFY(!readable(50));
+        QVERIFY(!slink->isShutdownPending());
+
+        // a termination signal wakes up the event loop, which then finds a pending shutdown
+        QCOMPARE(raise(SIGTERM), 0);
+        QVERIFY(readable(1000));
+        slink->awaitData(0);
+        QVERIFY(slink->isShutdownPending());
+
+        // a pending shutdown is reported until somebody acts on it
+        slink->awaitData(0);
+        QVERIFY(readable(0));
     }
 
 private:

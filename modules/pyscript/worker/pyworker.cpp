@@ -64,34 +64,17 @@ PyWorker::PyWorker(SyntalosLink *slink, QObject *parent)
     m_link->setState(ModuleState::IDLE);
 
     // process incoming data whenever the link has some, so we can react to incoming requests
-    const auto processLinkEvents = [this]() {
-        // some of our link callbacks run the event loop themselves
-        if (m_inLinkEvents)
-            return;
-        m_inLinkEvents = true;
+    m_linkNotifier = new QSocketNotifier(m_link->eventFd(), QSocketNotifier::Read, this);
+    connect(m_linkNotifier, &QSocketNotifier::activated, this, [this]() {
         m_link->awaitData(0);
-        m_inLinkEvents = false;
-
         if (m_link->isShutdownPending())
             qApp->quit();
-    };
-    m_linkNotifier = new QSocketNotifier(m_link->eventFd(), QSocketNotifier::Read, this);
-    connect(m_linkNotifier, &QSocketNotifier::activated, this, processLinkEvents);
-
-    // termination signals do not show up on the link's event descriptor
-    m_evTimer = new QTimer(this);
-    m_evTimer->setInterval(250);
-    connect(m_evTimer, &QTimer::timeout, this, processLinkEvents);
-    m_evTimer->start();
+    });
 }
 
 void PyWorker::setLinkServiced(bool enabled)
 {
     m_linkNotifier->setEnabled(enabled);
-    if (enabled)
-        m_evTimer->start();
-    else
-        m_evTimer->stop();
 }
 
 void PyWorker::resetPyCallbacks()
@@ -446,8 +429,12 @@ void PyWorker::executePythonRunFn()
         while (m_running) {
             m_link->awaitData(100 * 1000); // 100ms timeout
             QCoreApplication::processEvents();
-            if (m_link->isShutdownPending())
+
+            // nobody else quits for us on SIGTERM/SIGINT, the link is not serviced by the event loop here
+            if (m_link->isShutdownPending()) {
+                qApp->quit();
                 return;
+            }
         }
     } else {
         // call the run function

@@ -343,11 +343,14 @@ public:
      *
      * This allows servicing the link from an existing event loop (Qt, GLib, ...) instead of
      * blocking in awaitData(): Watch the descriptor for readability (e.g. with a QSocketNotifier)
-     * and call awaitData(0) whenever it is readable. The descriptor stays readable until
-     * everything was processed.
+     * and call awaitData(0) whenever it is readable, followed by a check of isShutdownPending().
+     * Nothing else is needed, a termination signal makes the descriptor readable as well.
      *
-     * Termination signals are only noticed in awaitData(), so it should additionally be
-     * called a few times per second, followed by a check of isShutdownPending().
+     * The descriptor stays readable until everything was processed, but never while the link
+     * is being serviced. A callback of the link can therefore run the event loop itself (a modal
+     * dialog, for example) without being called again for events it has yet to return from.
+     * Once a shutdown is pending the descriptor is readable for good, so the event loop is
+     * also told about a shutdown that some other awaitData() call has noticed.
      *
      * The descriptor is owned by the link and is valid as long as the link exists.
      * It must only be polled, never read from or closed.
