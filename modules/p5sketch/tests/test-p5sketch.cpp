@@ -278,6 +278,15 @@ private slots:
         QVERIFY(data.has_value());
         QCOMPARE(data->value.toList(), (QVariantList{12.5, QStringLiteral("left"), QString()}));
 
+        // Qt parses "nan" and "inf" as numbers, but JavaScript would get them as null
+        TableRow oddRow;
+        oddRow.append("nan");
+        oddRow.append("-inf");
+        oddRow.append("1e3");
+        QCOMPARE(
+            toSketchData(oddRow)->value.toList(),
+            (QVariantList{QStringLiteral("nan"), QStringLiteral("-inf"), 1000.0}));
+
         ControlCommand cmd(ControlCommandKind::PAUSE);
         cmd.setDuration(250);
         data = toSketchData(cmd);

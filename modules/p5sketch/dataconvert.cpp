@@ -76,9 +76,10 @@ static QVariant fromTableRow(const TableRow &row)
     cells.reserve(static_cast<qsizetype>(row.data.size()));
     for (const auto &cell : row.data) {
         const auto text = QString::fromStdString(cell);
+        // "nan" and "inf" parse as numbers too, but JavaScript would receive them as null
         bool isNumber = false;
         const double number = text.toDouble(&isNumber);
-        cells << (isNumber ? QVariant(number) : QVariant(text));
+        cells << (isNumber && std::isfinite(number) ? QVariant(number) : QVariant(text));
     }
     return cells;
 }
