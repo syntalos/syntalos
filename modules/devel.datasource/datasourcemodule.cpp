@@ -29,6 +29,7 @@
 #include <QDoubleSpinBox>
 #include <random>
 #include <QFormLayout>
+#include <QRandomGenerator>
 #include <QSpinBox>
 #include <opencv2/opencv.hpp>
 #include "datactl/frametype.h"
@@ -381,6 +382,7 @@ public:
         // state of the generators
         microseconds_t prevFrameTime{0};
         time_t prevRowTime = 0;
+        int rowTag = 0; /// index of the tag the last slow table row had
         uint64_t sampleCount = 0;
         std::vector<float> noiseTable{};         /// deterministic Gaussian noise, indexed by sample and channel
         int lineState[kNumLines] = {-1, -1, -1}; /// -1 forces an initial reading on the first evaluation
@@ -643,7 +645,12 @@ public:
             TableRow row;
             row.reserve(3);
             row.append(numToString(msec));
-            row.append((msec % 2) ? std::string("beta") : std::string("alpha"));
+            // a new tag is picked at random for about half of the rows, the others keep the previous one
+            static constexpr const char *TAGS[] = {"alpha", "beta", "gamma", "delta"};
+            auto *rng = QRandomGenerator::global();
+            if (rng->bounded(2) == 0)
+                rowTag = rng->bounded(static_cast<int>(std::size(TAGS)));
+            row.append(TAGS[rowTag]);
             row.append(createRandomString(14).toStdString());
 
             return row;
