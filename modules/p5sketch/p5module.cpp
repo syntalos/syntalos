@@ -114,8 +114,6 @@ P5SketchModule::P5SketchModule(SyntalosLink *slink, const QString &moduleDir, QO
     m_linkTimer.setInterval(250);
     connect(&m_linkTimer, &QTimer::timeout, this, &P5SketchModule::processLinkEvents);
     m_linkTimer.start();
-
-    setState(ModuleState::IDLE);
 }
 
 P5SketchModule::~P5SketchModule()
@@ -139,14 +137,13 @@ void P5SketchModule::processLinkEvents()
         shutdown();
 }
 
-void P5SketchModule::waitWhile(const std::function<bool()> &condition, int timeoutMsec)
+void P5SketchModule::waitWhile(const std::function<bool()> &condition, const QDeadlineTimer &deadline)
 {
     // The link can not be serviced before its callback returns, so its descriptor stays readable.
     // This would keep the event loop from ever sleeping.
     m_linkNotifier->setEnabled(false);
 
     // the link timer wakes us up often enough to notice the deadline
-    QDeadlineTimer deadline(timeoutMsec);
     while (condition() && !deadline.hasExpired())
         QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
 
@@ -407,7 +404,7 @@ void P5SketchModule::ensureStage()
         [this](QWebEnginePage::RenderProcessTerminationStatus status, int exitCode) {
             if (status == QWebEnginePage::NormalTerminationStatus)
                 return;
-            m_stageState = StageState::FAILED;
+            m_stageState = StageState::LOADED;
             m_sketchError = QStringLiteral("The process that draws the sketch has crashed (exit code %1).")
                                 .arg(exitCode);
             logError(m_sketchError);
@@ -571,7 +568,7 @@ void P5SketchModule::onSketchReady(int revision, const QSize &size, const QSize 
     // after an error in setup() the sketch is not ready, even if p5 carries on
     if (!isCurrentPage(revision) || m_stageState != StageState::LOADING)
         return;
-    m_stageState = StageState::READY;
+    m_stageState = StageState::LOADED;
 
     auto text = QStringLiteral("%1x%2").arg(size.width()).arg(size.height());
     if (pixelSize != size)
@@ -585,7 +582,7 @@ void P5SketchModule::onSketchError(int revision, const QString &message, int lin
     if (!isCurrentPage(revision))
         return;
     if (m_stageState == StageState::LOADING)
-        m_stageState = StageState::FAILED;
+        m_stageState = StageState::LOADED;
     if (m_sketchError.isEmpty())
         m_sketchError = message;
 
@@ -664,34 +661,33 @@ void P5SketchModule::onMediaPermissionRequested(QWebEnginePermission permission)
     box->open();
 }
 
-bool P5SketchModule::prepare()
+std::expected<void, QString> P5SketchModule::downloadAssetsForRun(const QDeadlineTimer &deadline)
 {
-    ensureStage();
+    if (m_assets->isReady())
+        return {};
 
-    if (!m_assets->isReady()) {
-        // where nobody is there to answer the question (an installation, a test), we may be allowed to just do it
-        if (qEnvironmentVariableIsSet("SY_P5SKETCH_AUTO_DOWNLOAD")) {
-            logInfo(QStringLiteral("Downloading p5.js and the editor without asking."));
-            m_assets->startDownload();
-        }
-        waitWhile(
-            [this] {
-                return m_assets->status() == AssetManager::Status::DOWNLOADING;
-            },
-            6000);
-        if (!m_assets->isReady()) {
-            raiseError("p5.js has not been downloaded yet. Open the settings of the module once to download it.");
-            return false;
-        }
+    // for tests and unattended setups, where nobody can confirm the download
+    if (qEnvironmentVariableIsSet("SY_P5SKETCH_AUTO_DOWNLOAD")) {
+        logInfo(QStringLiteral("Downloading p5.js and the editor without asking."));
+        m_assets->startDownload();
     }
+    waitWhile(
+        [this] {
+            return m_assets->status() == AssetManager::Status::DOWNLOADING;
+        },
+        deadline);
+    if (!m_assets->isReady())
+        return std::unexpected(QStringLiteral(
+            "p5.js has not been downloaded yet. Open the Studio (the settings of this module) to do so."));
+    return {};
+}
 
+std::expected<void, QString> P5SketchModule::loadSketchForRun(const QDeadlineTimer &deadline)
+{
     const auto &o = m_settings.options;
-    if (o.captureEnabled && !outputPort(o.capturePort, BaseDataType::Frame)) {
-        raiseError("Canvas capture is enabled, but no Frame output port is selected for it in the Studio.");
-        return false;
-    }
-    if (m_studioBridge->portEditsPending())
-        logWarning(QStringLiteral("The changes in the ports panel were not applied, this run does not use them."));
+    if (o.captureEnabled && !outputPort(o.capturePort, BaseDataType::Frame))
+        return std::unexpected(
+            QStringLiteral("The canvas is to be recorded as video, but no port is selected for it in the Studio."));
 
     // show the Stage as it will be during the run, the sketch may size its canvas to the window
     if (!m_stage->isVisible() || m_stage->isFullScreen() != o.fullscreen)
@@ -703,21 +699,24 @@ bool P5SketchModule::prepare()
         [this] {
             return m_stageState == StageState::LOADING;
         },
-        8000);
-    if (m_stageState != StageState::READY) {
-        if (m_stageState == StageState::FAILED)
-            raiseError(QStringLiteral("The sketch failed to load: %1").arg(m_sketchError).toStdString());
-        else
-            raiseError("The sketch did not become ready in time.");
-        return false;
-    }
+        deadline);
     m_liveEdited = false;
 
-    // announce our outputs, with the canvas size of the sketch we just loaded
-    m_runFrameSize = m_canvasPixelSize;
+    if (m_stageState == StageState::LOADING)
+        return std::unexpected(
+            QStringLiteral("The sketch took too long to load, its setup() has to be done within a few seconds."));
+    if (!m_sketchError.isEmpty())
+        return std::unexpected(QStringLiteral("The sketch failed to load: %1").arg(m_sketchError));
+    return {};
+}
+
+void P5SketchModule::announceOutputs()
+{
+    const auto &o = m_settings.options;
     for (auto &port : m_ports) {
         if (!port.out)
             continue;
+
         if (port.def.typeId == BaseDataType::Frame) {
             port.out->setMetadataValue("size", MetaSize(m_runFrameSize.width(), m_runFrameSize.height()));
             port.out->setMetadataValue("framerate", static_cast<double>(o.captureFps));
@@ -729,6 +728,29 @@ bool P5SketchModule::prepare()
         }
         m_link->updateOutputPort(port.out);
     }
+}
+
+bool P5SketchModule::prepare()
+{
+    ensureStage();
+    Q_EMIT m_studioBridge->stateChanged();
+    if (m_studioBridge->portEditsPending())
+        logWarning(QStringLiteral("The changes in the ports panel were not applied, this run does not use them."));
+
+    // Syntalos waits 15 seconds for us, and showing the Stage takes a moment as well
+    const QDeadlineTimer deadline(12 * 1000);
+    const auto prepared = downloadAssetsForRun(deadline).and_then([&] {
+        return loadSketchForRun(deadline);
+    });
+    if (!prepared) {
+        raiseError(prepared.error().toStdString());
+        Q_EMIT m_studioBridge->stateChanged();
+        return false;
+    }
+
+    // the outputs are announced with the canvas size of the sketch we just loaded
+    m_runFrameSize = m_canvasPixelSize;
+    announceOutputs();
 
     for (auto &port : m_ports) {
         port.columns.reset();
@@ -738,9 +760,6 @@ bool P5SketchModule::prepare()
     }
     m_captureSizeWarned = false;
     m_frameSocket->clearPending();
-
-    Q_EMIT m_studioBridge->stateChanged();
-    setState(ModuleState::READY);
     return true;
 }
 

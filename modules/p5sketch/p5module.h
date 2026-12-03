@@ -30,6 +30,7 @@
 
 #include "sketchsettings.h"
 
+class QDeadlineTimer;
 class QSocketNotifier;
 class QWebChannel;
 class QWebEngineProfile;
@@ -139,18 +140,21 @@ private:
     enum class StageState {
         BLANK,   /// no sketch loaded
         LOADING, /// page (re)loading
-        READY,   /// sketch initialized (setup() done)
-        FAILED,  /// sketch failed to load
+        LOADED,  /// done loading, m_sketchError tells whether the sketch failed
     };
 
     void processLinkEvents();
 
     /**
-     * @brief Run the event loop until @p condition is false or the timeout expired.
+     * @brief Run the event loop until @p condition is false or the deadline has passed.
      *
      * For use in link callbacks, which can not return before something happened in the event loop.
      */
-    void waitWhile(const std::function<bool()> &condition, int timeoutMsec);
+    void waitWhile(const std::function<bool()> &condition, const QDeadlineTimer &deadline);
+
+    std::expected<void, QString> downloadAssetsForRun(const QDeadlineTimer &deadline);
+    std::expected<void, QString> loadSketchForRun(const QDeadlineTimer &deadline);
+    void announceOutputs();
     bool isCurrentPage(int revision) const;
 
     void logInfo(const QString &text);
