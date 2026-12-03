@@ -143,6 +143,18 @@ public:
     int quality() const;
     void setQuality(int q);
 
+    /**
+     * The speed presets of the software encoder for this codec, ordered from slowest
+     * (best compression) to fastest. Empty if the encoder has no such setting.
+     */
+    QStringList speedPresets() const;
+    /**
+     * The preset that will be used. Empty if there is none, which is also the case while
+     * VA-API is in use, as the hardware encoders have no speed presets.
+     */
+    QString speedPreset() const;
+    void setSpeedPreset(const QString &preset);
+
     int bitrateKbps() const;
     void setBitrateKbps(int bitrate);
 

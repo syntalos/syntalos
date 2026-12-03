@@ -35,6 +35,9 @@ private slots:
     void ffvhuffMatroskaRoundtrip();
     void losslessGrayExactColors_data();
     void losslessGrayExactColors();
+    void speedPresets_data();
+    void speedPresets();
+    void noSpeedPresets();
 
 private:
     void matroskaRoundtrip(VideoCodec codec, AVCodecID expectedCodecId);
@@ -248,6 +251,85 @@ void TestVideoRecorder::losslessGrayExactColors()
         false);
     QCOMPARE(writer.hasExactColors(), exact);
     QVERIFY(writer.finalize().has_value());
+}
+
+void TestVideoRecorder::speedPresets_data()
+{
+    QTest::addColumn<int>("codec");
+    QTest::addColumn<QString>("encoder");
+
+    QTest::newRow("av1") << static_cast<int>(VideoCodec::AV1) << "libsvtav1";
+    QTest::newRow("vp9") << static_cast<int>(VideoCodec::VP9) << "libvpx-vp9";
+    QTest::newRow("h264") << static_cast<int>(VideoCodec::H264) << "libx264";
+    QTest::newRow("hevc") << static_cast<int>(VideoCodec::HEVC) << "libx265";
+}
+
+void TestVideoRecorder::speedPresets()
+{
+    QFETCH(int, codec);
+    QFETCH(QString, encoder);
+
+    if (avcodec_find_encoder_by_name(qPrintable(encoder)) == nullptr)
+        QSKIP(qPrintable(encoder + " encoder is not available"));
+
+    constexpr int width = 256;
+    constexpr int height = 128;
+
+    CodecProperties props(static_cast<VideoCodec>(codec));
+    const auto presets = props.speedPresets();
+    const auto defaultPreset = props.speedPreset();
+    QVERIFY(presets.contains(defaultPreset));
+
+    // values the encoder does not know must not replace a valid preset
+    props.setSpeedPreset("no-such-preset");
+    QCOMPARE(props.speedPreset(), defaultPreset);
+
+    // the encoder has to accept both ends of the range that we offer, and our default
+    const cv::Mat frame = makeTestFrame(width, height, CV_8U, true);
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    for (const auto &preset : {presets.first(), defaultPreset, presets.last()}) {
+        props.setSpeedPreset(preset);
+
+        // the preset has to survive the trip to the deferred encoder
+        QCOMPARE(CodecProperties(props.toVariant()).speedPreset(), preset);
+
+        VideoWriter writer;
+        writer.setContainer(VideoContainer::Matroska);
+        writer.setCodecProps(props);
+        writer.initialize(
+            tempDir.filePath(preset),
+            "test",
+            "source",
+            Uuid{},
+            "",
+            width,
+            height,
+            30.0,
+            CV_8U,
+            true,
+            false);
+        for (int i = 0; i < 4; ++i)
+            QVERIFY2(writer.encodeFrame(frame, std::chrono::microseconds{i * 33333}), writer.lastError().c_str());
+        QVERIFY2(writer.finalize().has_value(), qPrintable(preset));
+    }
+
+    // hardware encoders have no speed presets, so nothing must be sent for them
+    props.setUseVaapi(true);
+    QVERIFY(props.speedPreset().isEmpty());
+    QVERIFY(!props.toVariant().contains("speed-preset"));
+
+    // the selection is back once software encoding is used again
+    props.setUseVaapi(false);
+    QCOMPARE(props.speedPreset(), presets.last());
+}
+
+void TestVideoRecorder::noSpeedPresets()
+{
+    CodecProperties props(VideoCodec::FFV1);
+    QVERIFY(props.speedPresets().isEmpty());
+    props.setSpeedPreset("fast");
+    QVERIFY(props.speedPreset().isEmpty());
 }
 
 QTEST_GUILESS_MAIN(TestVideoRecorder)

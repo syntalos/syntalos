@@ -79,6 +79,7 @@ private slots:
     void on_exactColorsCheckBox_toggled(bool checked);
     void on_containerComboBox_currentIndexChanged(int index);
     void on_exactColorsInfoButton_clicked();
+    void on_speedPresetComboBox_textActivated(const QString &text);
     void on_vaapiCheckBox_toggled(bool checked);
     void on_renderNodeComboBox_currentIndexChanged(int index);
 
@@ -95,6 +96,7 @@ private slots:
 private:
     void updateLosslessUiState();
     void updateExactColorsUiState();
+    void updateSpeedPresetUiState();
     QString exactColorsSummary() const;
 
     Ui::RecorderSettingsDialog *ui;

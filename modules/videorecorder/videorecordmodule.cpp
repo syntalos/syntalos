@@ -533,6 +533,8 @@ public:
                     encInfo["thread_count"] = activeCodecProps.threadCount();
                     if (activeCodecProps.useVaapi())
                         encInfo["vaapi_enabled"] = true;
+                    if (!activeCodecProps.speedPreset().isEmpty())
+                        encInfo["speed_preset"] = activeCodecProps.speedPreset().toStdString();
                     if (activeCodecProps.mode() == CodecProperties::ConstantBitrate)
                         encInfo["target_bitrate_kbps"] = activeCodecProps.bitrateKbps();
                     else
@@ -637,6 +639,8 @@ public:
         settings.insert("mode", CodecProperties::modeToString(codecProps.mode()));
         if (codecProps.useVaapi())
             settings.insert("render_node", codecProps.renderNode());
+        if (!codecProps.speedPreset().isEmpty())
+            settings.insert("speed_preset", codecProps.speedPreset());
 
         settings.insert("slices_enabled", static_cast<int>(m_settingsDialog->slicingEnabled()));
         settings.insert("slices_interval", static_cast<int>(m_settingsDialog->sliceInterval()));
@@ -666,6 +670,7 @@ public:
         codecProps.setQuality(settings.value("quality", codecProps.quality()).toInt());
         if (codecProps.useVaapi())
             codecProps.setRenderNode(settings.value("render_node").toString());
+        codecProps.setSpeedPreset(settings.value("speed_preset").toString());
 
         m_settingsDialog->setCodecProps(codecProps);
 

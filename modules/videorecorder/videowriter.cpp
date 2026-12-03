@@ -43,6 +43,7 @@ extern "C" {
 }
 
 #include "datactl/tsyncfile.h"
+#include "codecinfo.h"
 #include "ffmpeg-utils.h"
 
 using namespace Syntalos;
@@ -125,43 +126,13 @@ VideoContainer stringToVideoContainer(const std::string &str)
     return VideoContainer::Unknown;
 }
 
-static AVCodecID vw_codec_id_for(VideoCodec codec)
-{
-    switch (codec) {
-    case VideoCodec::Raw:
-        return AV_CODEC_ID_RAWVIDEO;
-    case VideoCodec::FFV1:
-        return AV_CODEC_ID_FFV1;
-    case VideoCodec::AV1:
-        return AV_CODEC_ID_AV1;
-    case VideoCodec::VP9:
-        return AV_CODEC_ID_VP9;
-    case VideoCodec::MPEG4:
-        return AV_CODEC_ID_MPEG4;
-    case VideoCodec::H264:
-        return AV_CODEC_ID_H264;
-    case VideoCodec::HEVC:
-        return AV_CODEC_ID_HEVC;
-    case VideoCodec::FFVHuff:
-        return AV_CODEC_ID_FFVHUFF;
-    default:
-        return AV_CODEC_ID_FFV1;
-    }
-}
-
 /**
  * Find the software encoder that we use for the given codec.
- *
- * We only use SVT-AV1 for AV1 encoding, because it is much faster and even
- * produced better quality images while encoding live (aom-av1 is not really
- * suitable for live encoding tasks).
  */
 static const AVCodec *vw_find_sw_encoder(VideoCodec codec)
 {
-    const auto codecId = vw_codec_id_for(codec);
-    if (codecId == AV_CODEC_ID_AV1)
-        return avcodec_find_encoder_by_name("libsvtav1");
-    return avcodec_find_encoder(codecId);
+    const auto *info = videoCodecInfo(codec);
+    return info == nullptr ? nullptr : avcodec_find_encoder_by_name(info->swEncoder);
 }
 
 /**
@@ -263,24 +234,17 @@ static std::string averrorToString(int err)
 class CodecProperties::Private
 {
 public:
-    VideoCodec codec;
-    LosslessMode losslessMode;
+    const VideoCodecInfo *info;
     EncoderMode mode;
     bool lossless;
     bool exactColors;
 
     int threadCount;
-    bool canUseVaapi;
     bool useVaapi;
     QString renderNode;
+    QString speedPreset;
 
-    bool slicingAllowed;
-    bool aviAllowed;
-
-    int qualityMin;
-    int qualityMax;
     int quality;
-
     int bitrate;
 };
 #pragma GCC diagnostic pop
@@ -288,102 +252,20 @@ public:
 CodecProperties::CodecProperties(VideoCodec codec)
     : d(new CodecProperties::Private())
 {
-    d->codec = codec;
-
-    d->threadCount = 0;
-    d->canUseVaapi = false;
-    d->useVaapi = false;
-    d->slicingAllowed = true;
-    d->aviAllowed = false;
-    d->lossless = false;
-    d->mode = ConstantQuality;
-    d->bitrate = 8000;
-    d->quality = 0;
-    d->qualityMin = 0;
-    d->qualityMax = 0;
-    d->renderNode = QStringLiteral("/dev/dri/renderD128");
-
-    switch (codec) {
-    case VideoCodec::Raw:
-        d->losslessMode = Always;
-        d->aviAllowed = true;
-        d->lossless = true;
-
-        break;
-
-    case VideoCodec::FFV1:
-        d->losslessMode = Always;
-        d->lossless = true;
-
-        break;
-
-    case VideoCodec::FFVHuff:
-        // very fast lossless codec, used as intermediate format for deferred encoding
-        d->losslessMode = Always;
-        d->lossless = true;
-
-        break;
-
-    case VideoCodec::AV1:
-        d->losslessMode = Option;
-        d->canUseVaapi = true;
-        d->slicingAllowed = false; // codec needs init frames
-
-        d->quality = 24;
-        d->qualityMax = 0;
-        d->qualityMin = 63;
-
-        break;
-
-    case VideoCodec::VP9:
-        d->losslessMode = Option;
-        d->canUseVaapi = true;
-        d->slicingAllowed = false; // codec needs init frames
-
-        d->quality = 24;
-        d->qualityMax = 0;
-        d->qualityMin = 63;
-        d->bitrate = 128 * 1000;
-
-        break;
-
-    case VideoCodec::H264:
-        d->losslessMode = Option;
-        d->canUseVaapi = true;
-        d->slicingAllowed = false; // codec needs init frames
-
-        d->quality = 24;
-        d->qualityMax = 0;
-        d->qualityMin = 51;
-
-        break;
-
-    case VideoCodec::HEVC:
-        d->losslessMode = Option;
-        d->canUseVaapi = true;
-        d->slicingAllowed = false; // codec needs init frames
-
-        d->quality = 24;
-        d->qualityMax = 0;
-        d->qualityMin = 51;
-
-        break;
-
-    case VideoCodec::MPEG4:
-        d->losslessMode = Never;
-        d->aviAllowed = true;
-
-        d->quality = 3;
-        d->qualityMax = 0;
-        d->qualityMin = 31;
-
-        break;
-
-    default:
+    d->info = videoCodecInfo(codec);
+    if (d->info == nullptr)
         throw std::runtime_error(QStringLiteral("No properties found for codec: %1")
                                      .arg(QString::fromStdString(videoCodecToString(codec)))
                                      .toStdString());
-    }
+
+    d->threadCount = 0;
+    d->useVaapi = false;
+    d->mode = ConstantQuality;
+    d->renderNode = QStringLiteral("/dev/dri/renderD128");
+    d->lossless = d->info->lossless == Always;
+    d->quality = d->info->quality;
+    d->bitrate = d->info->bitrateKbps;
+    d->speedPreset = QString::fromLatin1(d->info->presetDefault); // empty if there is none
 
     // by default we only pay the size and CPU cost of exact colors when the user asked
     // for a lossless recording anyway
@@ -393,7 +275,7 @@ CodecProperties::CodecProperties(VideoCodec codec)
 CodecProperties::CodecProperties(const QVariantHash &v)
     : CodecProperties(qvariant_cast<VideoCodec>(v["codec"]))
 {
-    Q_ASSERT(d->codec == static_cast<VideoCodec>(v["codec"].toInt()));
+    Q_ASSERT(d->info->codec == static_cast<VideoCodec>(v["codec"].toInt()));
 
     setBitrateKbps(v["bitrate"].toInt());
     setLossless(v["lossless"].toBool());
@@ -402,6 +284,7 @@ CodecProperties::CodecProperties(const QVariantHash &v)
     setMode(static_cast<EncoderMode>(v["mode"].toInt()));
     setQuality(v["quality"].toInt());
     d->renderNode = v.value("render-node", QString()).toString();
+    setSpeedPreset(v.value("speed-preset").toString());
 }
 
 QVariantHash CodecProperties::toVariant() const
@@ -409,7 +292,7 @@ QVariantHash CodecProperties::toVariant() const
     QVariantHash v;
 
     v["bitrate"] = QVariant::fromValue(d->bitrate);
-    v["codec"] = QVariant::fromValue(static_cast<int>(d->codec));
+    v["codec"] = QVariant::fromValue(static_cast<int>(d->info->codec));
     v["lossless"] = QVariant::fromValue(d->lossless);
     v["exact-colors"] = QVariant::fromValue(d->exactColors);
     v["use-vaapi"] = QVariant::fromValue(d->useVaapi);
@@ -417,6 +300,8 @@ QVariantHash CodecProperties::toVariant() const
     v["quality"] = QVariant::fromValue(d->quality);
     if (d->useVaapi)
         v["render-node"] = QVariant::fromValue(d->renderNode);
+    if (!speedPreset().isEmpty())
+        v["speed-preset"] = QVariant::fromValue(speedPreset());
 
     return v;
 }
@@ -458,12 +343,12 @@ CodecProperties::EncoderMode CodecProperties::stringToMode(const QString &str)
 
 VideoCodec CodecProperties::codec() const
 {
-    return d->codec;
+    return d->info->codec;
 }
 
 CodecProperties::LosslessMode CodecProperties::losslessMode() const
 {
-    return d->losslessMode;
+    return d->info->lossless;
 }
 
 bool CodecProperties::isLossless() const
@@ -475,7 +360,7 @@ void CodecProperties::setLossless(bool enabled)
 {
     // Whether a codec can be lossless is a property of the codec itself, so codecs that are
     // always (or never) lossless keep their fixed value no matter what we are asked for here.
-    switch (d->losslessMode) {
+    switch (d->info->lossless) {
     case Always:
         d->lossless = true;
         break;
@@ -500,7 +385,7 @@ void CodecProperties::setExactColors(bool enabled)
 
 bool CodecProperties::canUseVaapi() const
 {
-    return d->canUseVaapi;
+    return d->info->vaapiEncoder != nullptr;
 }
 
 bool CodecProperties::useVaapi() const
@@ -536,12 +421,12 @@ void CodecProperties::setThreadCount(int n)
 
 bool CodecProperties::allowsSlicing() const
 {
-    return d->slicingAllowed;
+    return d->info->slicing;
 }
 
 bool CodecProperties::allowsAviContainer() const
 {
-    return d->aviAllowed;
+    return d->info->avi;
 }
 
 CodecProperties::EncoderMode CodecProperties::mode() const
@@ -556,12 +441,12 @@ void CodecProperties::setMode(CodecProperties::EncoderMode mode)
 
 int CodecProperties::qualityMin() const
 {
-    return d->qualityMin;
+    return d->info->qualityMin;
 }
 
 int CodecProperties::qualityMax() const
 {
-    return d->qualityMax;
+    return d->info->qualityMax;
 }
 
 int CodecProperties::quality() const
@@ -572,6 +457,22 @@ int CodecProperties::quality() const
 void CodecProperties::setQuality(int q)
 {
     d->quality = q;
+}
+
+QStringList CodecProperties::speedPresets() const
+{
+    return QString::fromLatin1(d->info->presetValues).split(' ', Qt::SkipEmptyParts);
+}
+
+QString CodecProperties::speedPreset() const
+{
+    return d->useVaapi ? QString() : d->speedPreset;
+}
+
+void CodecProperties::setSpeedPreset(const QString &preset)
+{
+    if (speedPresets().contains(preset))
+        d->speedPreset = preset;
 }
 
 int CodecProperties::bitrateKbps() const
@@ -813,9 +714,6 @@ void VideoWriter::initializeInternal()
         throw std::runtime_error(QStringLiteral("Failed to open output I/O context: %1").arg(ret).toStdString());
     }
 
-    auto codecId = AV_CODEC_ID_AV1;
-    codecId = vw_codec_id_for(d->codecProps.codec());
-
     // sanity check to only try VAAPI codecs if we have whitelisted them
     if (d->codecProps.useVaapi()) {
         if (!d->codecProps.canUseVaapi())
@@ -823,20 +721,11 @@ void VideoWriter::initializeInternal()
     }
 
     // initialize codec and context
+    const auto *codecInfo = videoCodecInfo(d->codecProps.codec());
     const AVCodec *vcodec = nullptr;
     if (d->codecProps.useVaapi()) {
         // we should try to use hardware acceleration
-        if (d->codecProps.codec() == VideoCodec::VP9)
-            vcodec = avcodec_find_encoder_by_name("vp9_vaapi");
-        else if (d->codecProps.codec() == VideoCodec::AV1)
-            vcodec = avcodec_find_encoder_by_name("av1_vaapi");
-        else if (d->codecProps.codec() == VideoCodec::H264)
-            vcodec = avcodec_find_encoder_by_name("h264_vaapi");
-        else if (d->codecProps.codec() == VideoCodec::HEVC)
-            vcodec = avcodec_find_encoder_by_name("hevc_vaapi");
-        else
-            throw std::runtime_error("Unable to find hardware-accelerated version of the selected codec.");
-
+        vcodec = avcodec_find_encoder_by_name(codecInfo->vaapiEncoder);
         if (vcodec == nullptr)
             throw std::runtime_error(QStringLiteral(
                                          "Unable to find suitable hardware video encoder for codec %1. Your "
@@ -871,7 +760,7 @@ void VideoWriter::initializeInternal()
     avcodec_parameters_to_context(d->cctx, d->vstrm->codecpar);
 
     // set codec parameters
-    d->cctx->codec_id = codecId;
+    d->cctx->codec_id = vcodec->id;
     d->cctx->codec_type = AVMEDIA_TYPE_VIDEO;
     d->cctx->time_base = av_inv_q(d->fps);
     d->cctx->width = d->width;
@@ -1014,12 +903,14 @@ void VideoWriter::initializeInternal()
     } else {
         // not lossless
 
-        if (d->codecProps.codec() == VideoCodec::HEVC) {
+        if (d->codecProps.codec() == VideoCodec::HEVC)
             d->cctx->gop_size = 32;
-            if (!useVaapi)
-                av_dict_set(&codecopts, "preset", "veryfast", 0);
-        }
     }
+
+    // the speed preset is empty if the encoder has none, which includes all VA-API encoders
+    const auto speedPreset = d->codecProps.speedPreset();
+    if (!speedPreset.isEmpty())
+        av_dict_set(&codecopts, codecInfo->presetOption, qPrintable(speedPreset), 0);
 
     if (d->codecProps.codec() == VideoCodec::VP9 && !useVaapi) {
         // See https://developers.google.com/media/vp9/live-encoding
@@ -1034,7 +925,6 @@ void VideoWriter::initializeInternal()
 
         av_dict_set(&codecopts, "quality", "realtime", 0);
         av_dict_set(&codecopts, "deadline", "realtime", 0);
-        av_dict_set_int(&codecopts, "speed", 6, 0);
         av_dict_set_int(&codecopts, "tile-columns", 3, 0);
         av_dict_set_int(&codecopts, "frame-parallel", 1, 0);
         av_dict_set_int(&codecopts, "static-thresh", 0, 0);

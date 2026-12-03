@@ -9,6 +9,7 @@ module_hdr = [
     'videorecordmodule.h',
     'videowriter.h',
     'ffmpeg-utils.h',
+    'codecinfo.h',
 ]
 module_moc_hdr = [
     'recordersettingsdialog.h',

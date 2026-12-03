@@ -201,6 +201,7 @@ void RecorderSettingsDialog::setCodecProps(CodecProperties props)
     }
     updateLosslessUiState();
     updateExactColorsUiState();
+    updateSpeedPresetUiState();
 
     ui->brqWidget->setDisabled(ui->losslessCheckBox->isChecked());
 
@@ -435,6 +436,23 @@ void RecorderSettingsDialog::on_exactColorsInfoButton_clicked()
             .arg(exactColorsSummary()));
 }
 
+void RecorderSettingsDialog::updateSpeedPresetUiState()
+{
+    // there is no preset if the encoder has none, which is always the case while VA-API is in use
+    const auto preset = m_codecProps.speedPreset();
+
+    ui->speedPresetComboBox->clear();
+    ui->speedPresetComboBox->addItems(m_codecProps.speedPresets());
+    ui->speedPresetComboBox->setCurrentIndex(ui->speedPresetComboBox->findText(preset));
+    ui->speedPresetComboBox->setEnabled(!preset.isEmpty());
+    ui->speedPresetLabel->setEnabled(!preset.isEmpty());
+}
+
+void RecorderSettingsDialog::on_speedPresetComboBox_textActivated(const QString &text)
+{
+    m_codecProps.setSpeedPreset(text);
+}
+
 void RecorderSettingsDialog::on_vaapiCheckBox_toggled(bool checked)
 {
     if (checked)
@@ -449,6 +467,7 @@ void RecorderSettingsDialog::on_vaapiCheckBox_toggled(bool checked)
 
     updateLosslessUiState();
     updateExactColorsUiState();
+    updateSpeedPresetUiState();
 }
 
 void RecorderSettingsDialog::on_renderNodeComboBox_currentIndexChanged(int index)

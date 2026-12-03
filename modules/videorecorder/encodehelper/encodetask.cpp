@@ -282,6 +282,8 @@ void EncodeTask::run()
                 encInfo.insert("thread_count", vwriter.codecProps().threadCount());
                 if (vwriter.codecProps().useVaapi())
                     encInfo.insert("vaapi_enabled", true);
+                if (!vwriter.codecProps().speedPreset().isEmpty())
+                    encInfo.insert("speed_preset", vwriter.codecProps().speedPreset());
                 if (vwriter.codecProps().mode() == CodecProperties::ConstantBitrate)
                     encInfo.insert("target_bitrate_kbps", vwriter.codecProps().bitrateKbps());
                 else

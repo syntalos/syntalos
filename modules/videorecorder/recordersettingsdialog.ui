@@ -510,6 +510,26 @@
          <enum>QFormLayout::FieldGrowthPolicy::ExpandingFieldsGrow</enum>
         </property>
         <item row="2" column="0">
+         <widget class="QLabel" name="speedPresetLabel">
+          <property name="text">
+           <string>Speed Preset</string>
+          </property>
+          <property name="buddy">
+           <cstring>speedPresetComboBox</cstring>
+          </property>
+         </widget>
+        </item>
+        <item row="2" column="1">
+         <widget class="QComboBox" name="speedPresetComboBox">
+          <property name="sizeAdjustPolicy">
+           <enum>QComboBox::SizeAdjustPolicy::AdjustToContents</enum>
+          </property>
+          <property name="toolTip">
+           <string>Slower presets produce smaller files at the same quality, but need more CPU time. The presets are listed from slowest to fastest.</string>
+          </property>
+         </widget>
+        </item>
+        <item row="3" column="0">
          <widget class="QLabel" name="vaapiLabel">
           <property name="text">
            <string>VA-API Acceleration</string>
@@ -519,7 +539,7 @@
           </property>
          </widget>
         </item>
-        <item row="2" column="1">
+        <item row="3" column="1">
          <widget class="QCheckBox" name="vaapiCheckBox">
           <property name="font">
            <font>
@@ -622,14 +642,14 @@
           </item>
          </layout>
         </item>
-        <item row="3" column="0">
+        <item row="4" column="0">
          <widget class="QLabel" name="renderNodeLabel">
           <property name="text">
            <string>Render Node</string>
           </property>
          </widget>
         </item>
-        <item row="3" column="1">
+        <item row="4" column="1">
          <widget class="QComboBox" name="renderNodeComboBox"/>
         </item>
        </layout>
@@ -790,6 +810,7 @@
   <tabstop>losslessCheckBox</tabstop>
   <tabstop>exactColorsCheckBox</tabstop>
   <tabstop>exactColorsInfoButton</tabstop>
+  <tabstop>speedPresetComboBox</tabstop>
   <tabstop>vaapiCheckBox</tabstop>
   <tabstop>qualitySlider</tabstop>
   <tabstop>bitrateSpinBox</tabstop>
