@@ -22,7 +22,7 @@
 #include <ctime>
 
 #include "eigenaux.h"
-#include "loginternal.h"
+#include "logging.h"
 
 using namespace Syntalos;
 using namespace Eigen;

@@ -51,7 +51,7 @@
 #include <pthread.h>
 #include <sched.h>
 
-#include "../loginternal.h"
+#include "../logging.h"
 
 #ifndef RLIMIT_RTTIME
 #define RLIMIT_RTTIME 15

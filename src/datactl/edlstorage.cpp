@@ -32,7 +32,7 @@
 #include <toml++/toml.h>
 
 #include "edlutils.h"
-#include "loginternal.h"
+#include "logging.h"
 #include "monikers.h"
 
 SY_DEFINE_LOG_CATEGORY(logEdl, "edl");

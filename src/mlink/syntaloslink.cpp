@@ -35,7 +35,7 @@
 #include "datactl/datatypes.h"
 #include "datactl/priv/rtkit.h"
 #include "datactl/priv/cpuaffinity.h"
-#include "datactl/loginternal.h"
+#include "datactl/logging.h"
 #include "datactl/timesync.h"
 
 using namespace Syntalos;

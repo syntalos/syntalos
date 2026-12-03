@@ -18,7 +18,6 @@
  */
 
 #include "logging.h"
-#include "loginternal.h"
 
 #include <cstdio>
 #include <string>

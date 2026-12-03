@@ -23,7 +23,6 @@ sy_datactl_pub_hdr = [
 
 sy_datactl_priv_hdr = [
     'edlutils.h',
-    'loginternal.h',
     'monikers.h',
 
     'priv/rtkit.h',

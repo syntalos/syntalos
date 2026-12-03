@@ -19,8 +19,11 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <format>
 #include <functional>
+#include <string>
 #include <string_view>
 
 namespace Syntalos::datactl
@@ -82,4 +85,67 @@ void setLogSeverity(LogSeverity min);
  */
 void setLogSeverity(const char *category, LogSeverity min);
 
+/**
+ * @brief A named log category with a per-instance severity threshold.
+ *
+ * Define one per source file with SY_DEFINE_LOG_CATEGORY() and pass it
+ * to the SY_LOG_* macros below.
+ */
+struct LogCategory {
+    const char *name;
+    std::atomic<int> threshold; /// Minimum LogSeverity (as int) to dispatch
+    LogCategory *next = nullptr;
+
+    explicit LogCategory(const char *name, LogSeverity defaultSeverity = LogSeverity::Info) noexcept;
+};
+
+// The declarations below are only needed by the SY_LOG macros, do not use them directly.
+
+/// Head of the global category linked list
+extern std::atomic<LogCategory *> g_categoryListHead;
+
+/// Set to true whenever a non-empty handler is installed
+extern std::atomic<bool> g_handlerActive;
+
+inline bool shouldLog(const LogCategory &c, LogSeverity s) noexcept
+{
+    return g_handlerActive.load(std::memory_order_acquire) && int(s) >= c.threshold.load(std::memory_order_relaxed);
+}
+
+void dispatchLog(
+    const LogCategory &cat,
+    LogSeverity sev,
+    const char *file,
+    int line,
+    const char *function,
+    const std::string &message);
+
 } // namespace Syntalos::datactl
+
+/**
+ * Define a file-local log category.
+ *
+ * The category self-registers in the global list at static-init time.
+ */
+#define SY_DEFINE_LOG_CATEGORY(varname, catname) static ::Syntalos::datactl::LogCategory varname(catname)
+
+/**
+ * Forward-declare a log category for use from a header.
+ */
+#define SY_DECLARE_LOG_CATEGORY(varname) extern ::Syntalos::datactl::LogCategory varname
+
+/**
+ * Log a std::format-style message with the given category and severity.
+ * The message is only formatted if it will actually be logged.
+ */
+#define SY_LOG(cat, sev, ...)                                                                                       \
+    do {                                                                                                            \
+        if (::Syntalos::datactl::shouldLog((cat), (sev)))                                                           \
+            ::Syntalos::datactl::dispatchLog((cat), (sev), __FILE__, __LINE__, __func__, std::format(__VA_ARGS__)); \
+    } while (0)
+
+#define SY_LOG_DEBUG(cat, ...)    SY_LOG((cat), ::Syntalos::datactl::LogSeverity::Debug, __VA_ARGS__)
+#define SY_LOG_INFO(cat, ...)     SY_LOG((cat), ::Syntalos::datactl::LogSeverity::Info, __VA_ARGS__)
+#define SY_LOG_WARNING(cat, ...)  SY_LOG((cat), ::Syntalos::datactl::LogSeverity::Warning, __VA_ARGS__)
+#define SY_LOG_ERROR(cat, ...)    SY_LOG((cat), ::Syntalos::datactl::LogSeverity::Error, __VA_ARGS__)
+#define SY_LOG_CRITICAL(cat, ...) SY_LOG((cat), ::Syntalos::datactl::LogSeverity::Critical, __VA_ARGS__)

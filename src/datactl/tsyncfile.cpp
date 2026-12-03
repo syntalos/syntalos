@@ -27,7 +27,7 @@
 #include <sstream>
 #include <system_error>
 
-#include "loginternal.h"
+#include "logging.h"
 
 using namespace Syntalos;
 SY_DEFINE_LOG_CATEGORY(logTSyncFile, "tsyncfile");

@@ -24,7 +24,7 @@
 #include <ranges>
 
 #include "edlutils.h"
-#include "loginternal.h"
+#include "logging.h"
 
 using namespace Syntalos;
 using namespace Eigen;

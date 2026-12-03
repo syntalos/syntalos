@@ -19,7 +19,7 @@
 
 #include "syntaloslinkmodule.h"
 
-#include <datactl/loginternal.h>
+#include <datactl/logging.h>
 
 using namespace Syntalos;
 
