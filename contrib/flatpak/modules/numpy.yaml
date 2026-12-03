@@ -7,14 +7,14 @@ modules:
   - python3 setup.py install --prefix=${FLATPAK_DEST} --root=/
   sources:
   - type: archive
-    url: https://github.com/cython/cython/releases/download/3.0.12/cython-3.0.12.tar.gz
-    sha256: b988bb297ce76c671e28c97d017b95411010f7c77fa6623dd0bb47eed1aee1bc
+    url: https://github.com/cython/cython/releases/download/3.3.0/cython-3.3.0.tar.gz
+    sha256: eed0d93fbca7087f143b42c34b05a825849bdf17f101572c2105acfa49aa88b8
 
 - name: numpy
   buildsystem: simple
   build-commands:
     - ./vendored-meson/meson/meson.py setup builddir
-      -Dallow-noblas=false -Dcpu-baseline=AVX2,FMA3
+      -Dallow-noblas=false -Dcpu-baseline=X86_V3
       --buildtype=debugoptimized
       --prefix=${FLATPAK_DEST}
     - cd builddir && ninja
@@ -28,5 +28,5 @@ modules:
     - "/bin"
   sources:
     - type: archive
-      url: https://github.com/numpy/numpy/releases/download/v2.2.0/numpy-2.2.0.tar.gz
-      sha256: 140dd80ff8981a583a60980be1a655068f8adebf7a45a06a6858c873fcdcd4a0
+      url: https://github.com/numpy/numpy/releases/download/v2.5.4/numpy-2.5.4.tar.gz
+      sha256: 9a94cf751c9ad8ebaa835bcd3d40dacf8534ad086b88c38029b65123c7999d2a

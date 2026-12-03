@@ -1,11 +1,13 @@
 name: git
 make-args:
 - INSTALL_SYMLINKS=1
+- NO_RUST=1
 make-install-args:
 - INSTALL_SYMLINKS=1
+- NO_RUST=1
 cleanup:
 - "/man"
 sources:
 - type: archive
-  url: https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.48.1.tar.xz
-  sha256: 1c5d545f5dc1eb51e95d2c50d98fdf88b1a36ba1fa30e9ae5d5385c6024f82ad
+  url: https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.56.0.tar.xz
+  sha256: 26c56c296b38c0695b26fa95f475f1d01704d2d38e73465ca30b0b2f5dc789d3
