@@ -230,32 +230,39 @@ std::expected<void, QString> P5SketchModule::applyPorts(const QList<PortDef> &po
     if (!portsEditable())
         return std::unexpected(QStringLiteral("Ports can not be changed while a run is being prepared or active."));
 
-    // drop the ports that are gone or changed direction or type, the others keep their connections
-    std::erase_if(m_ports, [&](const Port &port) {
+    // Drop the ports that are gone or changed direction or type, the others keep their connections.
+    // Stop at the first change Syntalos refuses, which it does during a run.
+    std::expected<void, QString> result;
+    for (auto it = m_ports.begin(); it != m_ports.end();) {
         const bool unchanged = std::ranges::any_of(ports, [&](const PortDef &def) {
-            return def.id == port.def.id && def.isInput == port.def.isInput && def.typeId == port.def.typeId;
+            return def.id == it->def.id && def.isInput == it->def.isInput && def.typeId == it->def.typeId;
         });
-        if (unchanged)
-            return false;
-        if (port.in)
-            m_link->removeInputPort(port.in);
-        else
-            m_link->removeOutputPort(port.out);
-        return true;
-    });
+        if (unchanged) {
+            ++it;
+            continue;
+        }
+
+        const auto removed = it->in ? m_link->removeInputPort(it->in) : m_link->removeOutputPort(it->out);
+        if (!removed) {
+            result = std::unexpected(QString::fromStdString(removed.error()));
+            break;
+        }
+        it = m_ports.erase(it);
+    }
 
     // registering a port we already have updates its title and gives us the same port again
     auto previous = std::exchange(m_ports, {});
-    std::expected<void, QString> result;
     for (const auto &def : ports) {
-        auto port = registerPort(def);
-        if (!port) {
-            result = std::unexpected(port.error());
+        if (!result)
             break;
-        }
-        m_ports.push_back(std::move(*port));
+        auto port = registerPort(def);
+        if (port)
+            m_ports.push_back(std::move(*port));
+        else
+            result = std::unexpected(port.error());
     }
-    // if registering failed, the ports we did not get to are still registered and stay ours
+    // After a failure, keep the ports we did not get to, they are still registered.
+    // This way, m_ports always has what Syntalos knows about.
     for (auto &port : previous) {
         if (!findPort(port.def.id))
             m_ports.push_back(std::move(port));
