@@ -69,6 +69,11 @@ option('gui-tests',
        value : false,
        description : 'Enable GUI project smoketests.'
 )
+option('apidocs',
+       type : 'boolean',
+       value : false,
+       description : 'Add an "apidocs" target to generate the C++ API documentation with MrDocs'
+)
 
 #
 # For Development

@@ -1,0 +1,68 @@
+# MrDocs configuration for the Syntalos C++ API documentation.
+#
+# Run "ninja apidocs" in a build directory configured with "-Dapidocs=true"
+# to use it. The compilation database and output directory are set by
+# the run-mrdocs.py helper script.
+
+source-root: ..
+input:
+  - ../src/datactl
+  - ../src/fabric
+  - ../src/mlink
+recursive: true
+file-patterns:
+  - '*.h'
+  - '*.hpp'
+
+# internal headers, which are not part of the public API
+exclude:
+  - ../src/datactl/priv
+# (MrDocs matches these against absolute paths)
+exclude-patterns:
+  - '/**/*-private.h'
+
+exclude-symbols:
+  - '*::Private'
+  - '*Private'
+  - 'iox::**'
+  - 'iox2::**'
+  - 'moodycamel::**'
+  - 'quill::**'
+  - 'fmtquill::**'
+  - 'Ui::**'
+  # Qt internals, created by macros like Q_ENUM and Q_GLOBAL_STATIC,
+  # and forward declarations of Qt classes in our headers
+  - 'Q*'
+  - 'Q*::**'
+  - 'QMetaTypeId<**>'
+  - 'qt_*'
+  - '**::qt_*'
+  - 'QtPrivate::**'
+  # members added by the Q_OBJECT macro
+  - '**::metaObject'
+  - '**::staticMetaObject'
+  - '**::tr'
+  # IPC types from private headers, which public headers forward-declare
+  - 'Syntalos::InputPortChangeRequest'
+  - 'Syntalos::OutputPortChangeRequest'
+  # our global qHash() helpers would pull all of Qt's overloads in
+  - 'qHash'
+
+# don't copy the whole QObject API into every class page
+inherit-base-members: never
+inherit-hidden-friends: never
+
+# a lot of our API is not documented yet, so don't drown
+# real issues in warnings about that
+warn-if-undocumented: false
+warn-no-paramdoc: false
+warn-if-undoc-enum-val: false
+
+# Q_GLOBAL_STATIC hides its helpers in an anonymous namespace
+extract-anonymous-namespaces: false
+
+use-system-stdlib: true
+use-system-libc: true
+
+generator: html
+multipage: true
