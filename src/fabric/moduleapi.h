@@ -345,6 +345,7 @@ public:
 
     QString id() const override;
     QString title() const override;
+    void setTitle(const QString &title);
     PortDirection direction() const override;
     AbstractModule *owner() const override;
 
@@ -450,6 +451,7 @@ public:
 
     QString id() const override;
     QString title() const override;
+    void setTitle(const QString &title);
     PortDirection direction() const override;
     AbstractModule *owner() const override;
 

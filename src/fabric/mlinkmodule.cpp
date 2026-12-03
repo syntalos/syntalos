@@ -710,6 +710,20 @@ public:
         Q_EMIT q->synchronizerOffsetChanged(id, offset);
     }
 
+    /**
+     * Give an existing port the title the worker has for it.
+     */
+    template<typename T>
+    void applyPortTitle(const std::shared_ptr<T> &port, const std::string &title)
+    {
+        const auto newTitle = QString::fromStdString(title);
+        if (!port || !portChangesAllowed || port->title() == newTitle)
+            return;
+        port->setTitle(newTitle);
+        q->updateCommonStreamMetadata();
+        Q_EMIT q->portConfigurationUpdated();
+    }
+
     void inputPortChangeRequested(const InputPortChangeRequest &ipc) override
     {
         // only used when the next run is prepared, so this is fine at any time
@@ -717,7 +731,7 @@ public:
             inPortThrottle[QString::fromStdString(ipc.id)] = ipc.throttleItemsPerSec;
 
         if (ipc.action == PortAction::CHANGE) {
-            // nothing else can be changed about an input port
+            applyPortTitle(q->inPortById(QString::fromStdString(ipc.id)), ipc.title);
         } else if (!portChangesAllowed) {
             LOG_WARNING(log, "Input port change request ignored: No changes are allowed.");
         } else if (ipc.action == PortAction::ADD) {
@@ -730,6 +744,7 @@ public:
             }
             if (!iport)
                 iport = q->registerInputPortByTypeId(ipc.dataTypeId, portId, portTitle);
+            applyPortTitle(iport, ipc.title);
             inPortIdMap[ipc.id] = iport;
         } else if (ipc.action == PortAction::REMOVE) {
             q->removeInPortById(QString::fromStdString(ipc.id));
@@ -760,6 +775,8 @@ public:
                 }
                 if (!ostream)
                     ostream = q->registerOutputPortByTypeId(opc.dataTypeId, portId, portTitle);
+                else
+                    applyPortTitle(oport, opc.title);
                 ostream->setMetadata(opc.metadata);
                 outPortIdMap[opc.id] = ostream;
             }
@@ -771,6 +788,8 @@ public:
                 outPortIdMap.remove(opc.id);
             }
         } else if (action == PortAction::CHANGE) {
+            applyPortTitle(q->outPortById(qstr(opc.id)), opc.title);
+
             std::shared_ptr<VariantDataStream> ostream;
             if (outPortIdMap.contains(opc.id))
                 ostream = outPortIdMap.value(opc.id);

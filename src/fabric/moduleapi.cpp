@@ -339,6 +339,11 @@ QString VarStreamInputPort::title() const
     return d->title;
 }
 
+void VarStreamInputPort::setTitle(const QString &title)
+{
+    d->title = title;
+}
+
 PortDirection VarStreamInputPort::direction() const
 {
     return PortDirection::INPUT;
@@ -435,6 +440,11 @@ QString StreamOutputPort::id() const
 QString StreamOutputPort::title() const
 {
     return d->title;
+}
+
+void StreamOutputPort::setTitle(const QString &title)
+{
+    d->title = title;
 }
 
 PortDirection StreamOutputPort::direction() const
