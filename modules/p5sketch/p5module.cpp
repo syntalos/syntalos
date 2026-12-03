@@ -733,7 +733,7 @@ bool P5SketchModule::prepare()
     for (auto &port : m_ports) {
         port.columns.reset();
         port.signalInfo.reset();
-        port.decimationWarned = false;
+        port.strideWarned = false;
         port.framesSent = 0;
     }
     m_captureSizeWarned = false;
@@ -867,12 +867,12 @@ void P5SketchModule::onInputData(const QString &portId, BaseDataType &data)
         logWarning(QStringLiteral("Received data on '%1' that sketches can not use.").arg(portId));
         return;
     }
-    if (converted->decimation > 1 && !port->decimationWarned) {
-        port->decimationWarned = true;
+    if (converted->stride > 1 && !port->strideWarned) {
+        port->strideWarned = true;
         logWarning(
             QStringLiteral("The signal blocks on '%1' are large, only one in %2 samples is passed to the sketch.")
                 .arg(portId)
-                .arg(converted->decimation));
+                .arg(converted->stride));
     }
 
     // stamped with the master clock at arrival, just like events from the sketch

@@ -98,7 +98,8 @@
             <dd>Receive data. <code>value</code> is a table row (an array, numeric cells as numbers),
               a line reading <code>{lineId, value, timeUsec}</code>,
               a control command <code>{kind, command, durationMsec}</code> or
-              a signal block <code>{timestamps, data, channels, stride, truncated}</code>.
+              a signal block <code>{timestamps, data, channels, stride}</code>
+              (of a large block, only every <code>stride</code>-th sample is passed on).
               <code>meta.timeUsec</code> is when it arrived, for rows <code>meta.columns</code> has the column names.
               The timestamps of a signal block are those of its source, <code>meta.timeUnit</code>
               (like <code>'microseconds'</code> or <code>'index'</code>) and <code>meta.sampleRate</code> say what they are.</dd>

@@ -111,11 +111,11 @@ static SketchData fromSignalBlock(const Block &block)
 
     const auto rows = static_cast<int>(block.data.rows());
     const auto cols = static_cast<int>(block.data.cols());
-    const int step = (rows + MAX_SAMPLES - 1) / MAX_SAMPLES;
+    const int stride = std::max((rows + MAX_SAMPLES - 1) / MAX_SAMPLES, 1);
 
     QVariantList timestamps;
     QVariantList samples;
-    for (int r = 0; r < rows; r += std::max(step, 1)) {
+    for (int r = 0; r < rows; r += stride) {
         if (r < static_cast<int>(block.timestamps.size()))
             timestamps << static_cast<double>(block.timestamps[r]);
         QVariantList sample;
@@ -125,16 +125,14 @@ static SketchData fromSignalBlock(const Block &block)
         samples << QVariant(sample);
     }
 
-    const int decimation = std::max(step, 1);
     return SketchData{
         QVariantMap{
                     {QStringLiteral("timestamps"), timestamps},
                     {QStringLiteral("data"), samples},
                     {QStringLiteral("channels"), cols},
-                    {QStringLiteral("stride"), decimation},
-                    {QStringLiteral("truncated"), decimation > 1},
+                    {QStringLiteral("stride"), stride},
                     },
-        decimation
+        stride
     };
 }
 

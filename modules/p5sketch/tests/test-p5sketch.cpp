@@ -302,7 +302,7 @@ private slots:
             block.timestamps[i] = static_cast<uint64_t>(i) * 500;
         data = toSketchData(block);
         QVERIFY(data.has_value());
-        QCOMPARE(data->decimation, 3);
+        QCOMPARE(data->stride, 3);
         const auto signal = data->value.toMap();
         QCOMPARE(signal.value("channels").toInt(), 2);
         QCOMPARE(signal.value("data").toList().size(), 3334);

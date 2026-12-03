@@ -131,7 +131,7 @@ private:
 
         QStringList outColumns; /// column names the sketch gave for the rows it sends
 
-        bool decimationWarned{false};
+        bool strideWarned{false};
 
         uint64_t framesSent{0};
     };

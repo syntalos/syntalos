@@ -32,7 +32,7 @@ namespace Syntalos::P5
  */
 struct SketchData {
     QVariant value;
-    int decimation{1}; /// only every n-th sample of a signal block was kept
+    int stride{1}; /// only every n-th sample of a signal block was kept
 };
 
 /**
