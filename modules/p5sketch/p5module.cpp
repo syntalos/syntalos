@@ -66,7 +66,7 @@ P5SketchModule::P5SketchModule(SyntalosLink *slink, const QString &moduleDir, QO
     const auto manifest = AssetManager::loadManifest(QDir(m_moduleDir).filePath(QStringLiteral("assets.toml")));
     if (!manifest)
         SY_LOG_ERROR(logP5, "{}", manifest.error().toStdString());
-    m_assets = new AssetManager(manifest.value_or({}), this);
+    m_assets = new AssetManager(manifest.value_or(QList<WebAsset>{}), this);
     m_frameSocket = new FrameSocketServer(this);
     m_stageBridge = new StageBridge(this);
     m_studioBridge = new StudioBridge(this);
