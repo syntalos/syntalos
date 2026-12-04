@@ -343,6 +343,12 @@ public:
         return m_icon;
     };
 
+    QColor color() const override
+    {
+        // without a color in the module metadata, it is derived from the icon
+        return m_color.isValid() ? m_color : ModuleInfo::color();
+    }
+
     ModuleCategories categories() const final
     {
         return m_categories;
@@ -371,11 +377,17 @@ public:
         m_useVEnv = enabled;
     }
 
+    void setColor(const QColor &color)
+    {
+        m_color = color;
+    }
+
 private:
     QString m_id;
     QString m_name;
     QString m_description;
     QIcon m_icon;
+    QColor m_color;
     ModuleCategories m_categories;
     ModuleFeatures m_features;
 
@@ -390,6 +402,7 @@ ModuleInfo *loadPythonModuleInfo(const QString &modId, const QString &modDir, co
     const auto name = modDef.value("name").toString();
     const auto desc = modDef.value("description").toString();
     const auto iconName = modDef.value("icon").toString();
+    const auto colorName = modDef.value("color").toString();
     const auto categories = moduleCategoriesFromVariant(modDef.value("categories"));
     const auto useVEnv = modDef.value("use_venv", false).toBool();
     const auto featuresList = modDef.value("features", QStringList()).toStringList();
@@ -398,6 +411,8 @@ ModuleInfo *loadPythonModuleInfo(const QString &modId, const QString &modDir, co
         throw std::runtime_error("Required 'name' key not found in module metadata.");
     if (desc.isEmpty())
         throw std::runtime_error("Required 'description' key not found in module metadata.");
+    if (!colorName.isEmpty() && !QColor::isValidColorName(colorName))
+        throw std::runtime_error("The 'color' value in the module metadata must be a hex color string like '#3daee9'.");
 
     QIcon icon = QIcon(":/module/generic");
     if (!iconName.isEmpty()) {
@@ -424,6 +439,8 @@ ModuleInfo *loadPythonModuleInfo(const QString &modId, const QString &modDir, co
     modInfo = new PyModuleInfo(modId, name, desc, icon, categories);
     modInfo->setRootDir(modDir);
     modInfo->setMainPyScriptFname(pyFile);
+    if (!colorName.isEmpty())
+        modInfo->setColor(QColor::fromString(colorName));
     modInfo->setUseVEnv(useVEnv);
     modInfo->setFeatures(features);
 
