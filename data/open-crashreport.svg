@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="32" height="32" version="1.1" viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="wire" x2="0" y1="35.5" y2="23.5" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1b9fa6" offset="0"/>
+      <stop stop-color="#2a97b8" offset="1"/>
+    </linearGradient>
+    <linearGradient id="hotA" x1="28" x2="33.6" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#f67400" offset="0"/>
+      <stop stop-color="#2a97b8" stop-opacity="0" offset="1"/>
+    </linearGradient>
+    <linearGradient id="hotD" x1="20" x2="14.4" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#f67400" offset="0"/>
+      <stop stop-color="#7d8a99" stop-opacity="0" offset="1"/>
+    </linearGradient>
+  </defs>
+  <g transform="matrix(1.34 0 0 1.34 -.16 -.16)">
+    <g transform="matrix(.55 0 0 .55 -1.1403 -.8653)">
+      <circle cx="28.5" cy="23.5" r="5.6" fill="#da4453" opacity=".42"/>
+      <circle cx="28.5" cy="23.5" r="4.06" fill="#f67400" opacity=".56"/>
+      <circle cx="19.5" cy="23.5" r="5.6" fill="#da4453" opacity=".42"/>
+      <circle cx="19.5" cy="23.5" r="4.06" fill="#f67400" opacity=".56"/>
+      <path d="m31 11.5h-13a6 6 0 0 0 0 12h2" fill="none" stroke="#7d8a99" stroke-linejoin="round" stroke-width="5"/>
+      <path d="m28 23.5h2a6 6 0 0 1 0 12h-13" fill="none" stroke="url(#wire)" stroke-linejoin="round" stroke-width="5"/>
+      <circle cx="34" cy="11.5" r="4.75" fill="#f6d0d4"/>
+      <circle cx="34" cy="11.5" r="3.75" fill="#da4453"/>
+      <path d="m32.1 9.7h1.2v1.3h-1.2zm2.6 0h1.2v1.3h-1.2z" fill="#fcfcfc"/>
+      <path d="m32.2 13.6q1.8-1.8 3.6 0" fill="none" stroke="#fcfcfc" stroke-linecap="round" stroke-width="1.1"/>
+      <circle cx="14" cy="35.5" r="4.75" fill="#1b9fa6"/>
+      <circle cx="14" cy="35.5" r="1.85" fill="#c6e7e9"/>
+      <rect x="28" y="21" width="5.6" height="5" fill="url(#hotA)"/>
+      <rect x="14.4" y="21" width="5.6" height="5" fill="url(#hotD)"/>
+      <path d="m28 21h-1.3l0.9 1.3-1.7 1.1 1.5 1.1-1 1.5h1.6z" fill="#f67400"/>
+      <path d="m20 21h1.3l-0.9 1.3 1.7 1.1-1.5 1.1 1 1.5h-1.6z" fill="#f67400"/>
+      <g fill="#fdbc4b">
+        <path d="m27.2 21 0.9 1.3-1.7 1.1 1.5 1.1-1 1.5z"/>
+        <path d="m20.8 21-0.9 1.3 1.7 1.1-1.5 1.1 1 1.5z"/>
+      </g>
+    </g>
+  </g>
+</svg>

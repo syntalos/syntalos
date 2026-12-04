@@ -63,12 +63,14 @@ sybench_src = [
     '../../src/appstyle.cpp',
 ]
 sybench_ui = ['benchwindow.ui']
+sybench_res = ['resources.qrc']
 
 sybench_moc = qt.compile_moc(
     headers: sybench_moc_hdr,
     dependencies: [qt_core_dep, qt_gui_dep],
 )
 sybench_moc += qt.compile_ui(sources: sybench_ui)
+sybench_moc += qt.compile_resources(sources: sybench_res)
 
 syntalos_bench_exe = executable('syntalos-benchmark',
     [sybench_moc_hdr, sybench_src, sybench_moc],

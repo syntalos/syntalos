@@ -92,6 +92,7 @@ int main(int argc, char *argv[])
     app.setOrganizationName(QStringLiteral("Syntalos"));
     app.setOrganizationDomain(QStringLiteral("syntalos.org"));
     app.setApplicationVersion(QStringLiteral(PROJECT_VERSION));
+    app.setWindowIcon(QIcon(QStringLiteral(":/icons/appicon")));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(

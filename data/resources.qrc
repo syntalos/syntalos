@@ -3,12 +3,13 @@
         <file alias="run">run.svg</file>
         <file alias="run-temp">run-temp.svg</file>
         <file alias="stop">stop.svg</file>
-        <file alias="appicon">appicons/64x64/apps/syntalos.png</file>
+        <file alias="appicon">syntalos.svg</file>
         <file alias="settings">settings.svg</file>
         <file alias="show-module">show-module-widgets.svg</file>
         <file alias="remove">remove.svg</file>
         <file alias="menu">menu.svg</file>
         <file alias="edit-ports">edit-ports.svg</file>
+        <file alias="open-crashreport">open-crashreport.svg</file>
         <file alias="generic-view">generic-view.svg</file>
         <file alias="generic-config">generic-config.svg</file>
         <file alias="show-all-windows">show-all-windows.svg</file>

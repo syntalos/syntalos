@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/icons">
+        <file alias="appicon">../../data/syntalos-benchmark.svg</file>
+    </qresource>
+</RCC>

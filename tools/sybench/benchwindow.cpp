@@ -42,7 +42,6 @@ BenchWindow::BenchWindow(QWidget *parent)
       ui(new Ui::BenchWindow)
 {
     ui->setupUi(this);
-    setWindowIcon(QIcon::fromTheme(QStringLiteral("speedometer")));
     ui->startButton->setIcon(QIcon::fromTheme(QStringLiteral("media-playback-start")));
     ui->stopButton->setIcon(QIcon::fromTheme(QStringLiteral("media-playback-stop")));
     ui->saveButton->setIcon(QIcon::fromTheme(QStringLiteral("document-save-as")));

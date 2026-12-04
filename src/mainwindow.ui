@@ -1562,7 +1562,8 @@
   </action>
   <action name="actionOpenCrashCollector">
    <property name="icon">
-    <iconset theme="quickopen"/>
+    <iconset>
+     <normaloff>:/icons/open-crashreport</normaloff>:/icons/open-crashreport</iconset>
    </property>
    <property name="text">
     <string>Open crash collector</string>
