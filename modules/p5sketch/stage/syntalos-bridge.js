@@ -165,6 +165,17 @@
     });
   }
 
+  // Sketches often read the pixels of a frame, so the canvas of the image is created with
+  // willReadFrequently. Without it, reading is slow and the browser warns in the console.
+  function createFrameImage(width, height) {
+    const image = sketch.createImage(width, height);
+    image.canvas = document.createElement('canvas');
+    image.canvas.width = width;
+    image.canvas.height = height;
+    image.drawingContext = image.canvas.getContext('2d', { willReadFrequently: true });
+    return image;
+  }
+
   function deliverFrames() {
     const frames = [...arrivedFrames];
     arrivedFrames.clear();
@@ -174,7 +185,7 @@
       // keep drawing into the same p5.Image as long as the size stays the same
       let image = latestFrames.get(portId)?.image;
       if (image?.width !== pixels.width || image?.height !== pixels.height)
-        image = sketch.createImage(pixels.width, pixels.height);
+        image = createFrameImage(pixels.width, pixels.height);
       image.drawingContext.putImageData(pixels, 0, 0);
       image.setModified(true);
 
