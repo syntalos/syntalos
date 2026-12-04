@@ -21,6 +21,7 @@
 #include "moduleapi.h"
 
 #include "config.h"
+#include <array>
 #include <cmath>
 #include <QGuiApplication>
 #include <QScreen>
@@ -139,66 +140,113 @@ void ModuleInfo::refreshIcon()
     d->icon = icon;
 }
 
+/**
+ * Relative luminance of a color (0 = black, 1 = white), as it is used for contrast calculations.
+ */
+static double relativeLuminance(const QColor &color)
+{
+    const auto linear = [](double channel) {
+        return channel <= 0.04045 ? channel / 12.92 : std::pow((channel + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * linear(color.redF()) + 0.7152 * linear(color.greenF()) + 0.0722 * linear(color.blueF());
+}
+
 QColor ModuleInfo::color() const
 {
-    auto img = icon().pixmap(32, 32).toImage().convertToFormat(QImage::Format_ARGB32);
-    if (img.isNull())
-        return Qt::lightGray;
+    // The color is the main hue of the icon in a moderate tone: it has to be visible on dark
+    // and on white backgrounds, and should not draw more attention than the module itself.
+    constexpr int HUE_BINS = 24;
+    constexpr double MIN_CHROMA = 0.15;         // below this, a pixel is gray, black or white to us
+    constexpr double MIN_COLORED_SHARE = 0.012; // an icon with less color than this is a gray one
+    constexpr double HUE_REACH = 75;            // degrees around the main hue that add to the color
+    constexpr double MIN_SATURATION = 0.30;
+    constexpr double MAX_SATURATION = 0.70;
+    constexpr double MIN_LUMINANCE = 0.10;
+    constexpr double MAX_LUMINANCE = 0.27;
+    const QColor neutral(128, 128, 128);
 
-    // Compute a saturation-weighted circular mean in HSV space.
-    // Working in HSV lets us filter dark/light/gray pixels directly, and
-    // weighting by saturation ensures vivid, representative pixels
-    // dominate over washed-out ones.
-    double weightedHueX = 0.0;
-    double weightedHueY = 0.0;
-    double weightedSat = 0.0;
-    double weightedVal = 0.0;
-    double totalWeight = 0.0;
+    const auto img = icon().pixmap(32, 32).toImage().convertToFormat(QImage::Format_ARGB32);
 
-    const auto bits = img.constBits();
-    for (int y = 0, h = img.height(); y < h; y++) {
-        for (int x = 0, w = img.width(); x < w; x++) {
-            const QRgb c = reinterpret_cast<const uint *>(bits)[x + y * w];
-            if (qAlpha(c) < 100)
+    // how much color the icon has of every hue, vivid pixels count more than pale or dark ones
+    struct Colored {
+        QColor color;
+        double chroma;
+    };
+    std::vector<Colored> colored;
+    std::array<double, HUE_BINS> hueWeights{};
+    int pixelCount = 0;
+    for (int y = 0; y < img.height(); y++) {
+        for (int x = 0; x < img.width(); x++) {
+            const auto c = img.pixelColor(x, y);
+            if (c.alpha() < 100)
                 continue;
+            pixelCount++;
 
-            int hue, sat, val;
-            QColor::fromRgb(c).getHsv(&hue, &sat, &val);
-
-            // Skip near-black or near-white pixels
-            if (val < 40 || val > 220)
+            // the hue is -1 for achromatic colors
+            const double chroma = c.hsvSaturationF() * c.valueF();
+            if (c.hsvHue() < 0 || chroma < MIN_CHROMA)
                 continue;
-            // Skip unsaturated (gray-ish) pixels; hue is -1 for achromatic colors in Qt
-            if (sat < 60 || hue < 0)
-                continue;
-
-            // Weight by saturation so the most vivid pixels dominate
-            const double weight = sat / 255.0;
-
-            // Accumulate circular (angular) mean components for hue
-            const double hueRad = hue * M_PI / 180.0;
-            weightedHueX += std::cos(hueRad) * weight;
-            weightedHueY += std::sin(hueRad) * weight;
-            weightedSat += sat * weight;
-            weightedVal += val * weight;
-            totalWeight += weight;
+            colored.push_back({c, chroma});
+            hueWeights[c.hsvHue() * HUE_BINS / 360] += chroma;
         }
     }
 
-    // Return a gray/black-ish color if no usable pixels were found
-    if (totalWeight == 0.0)
-        return QColor::fromRgb(77, 77, 77);
+    // The hue with the most color wins, together with its neighbors. Averaging over
+    // all hues instead would give a color that the icon does not even have.
+    int mainBin = 0;
+    double mainWeight = 0;
+    for (int i = 0; i < HUE_BINS; i++) {
+        const double weight = hueWeights[(i + HUE_BINS - 1) % HUE_BINS] + 2 * hueWeights[i]
+                              + hueWeights[(i + 1) % HUE_BINS];
+        if (weight > mainWeight) {
+            mainWeight = weight;
+            mainBin = i;
+        }
+    }
+    if (mainWeight / 2 < pixelCount * MIN_COLORED_SHARE)
+        return neutral;
 
-    // Recover mean hue from the circular mean vector
-    double meanHueDeg = std::atan2(weightedHueY, weightedHueX) * 180.0 / M_PI;
-    if (meanHueDeg < 0.0)
-        meanHueDeg += 360.0;
+    // Mean of the pixels around the main hue. Related hues further away are mixed in with less
+    // weight, which gives modules with similar icons colors that can still be told apart.
+    const double mainHue = (mainBin + 0.5) * 360.0 / HUE_BINS;
+    double hueX = 0;
+    double hueY = 0;
+    double saturation = 0;
+    double luminance = 0;
+    double totalWeight = 0;
+    for (const auto &[c, chroma] : colored) {
+        const double distance = std::abs(std::remainder(c.hsvHue() - mainHue, 360.0));
+        const double weight = chroma * std::max(0.0, 1.0 - distance / HUE_REACH);
 
-    int meanHue = qBound(0, static_cast<int>(std::round(meanHueDeg)), 359);
-    int meanSat = qBound(0, static_cast<int>(std::round(weightedSat / totalWeight)), 255);
-    int meanVal = qBound(0, static_cast<int>(std::round(weightedVal / totalWeight)), 255);
+        // hues are angles and need a circular mean
+        const double hueRad = c.hsvHue() * M_PI / 180.0;
+        hueX += std::cos(hueRad) * weight;
+        hueY += std::sin(hueRad) * weight;
+        saturation += c.hslSaturationF() * weight;
+        luminance += relativeLuminance(c) * weight;
+        totalWeight += weight;
+    }
+    if (totalWeight == 0)
+        return neutral;
 
-    return QColor::fromHsv(meanHue, meanSat, meanVal);
+    const double hue = std::fmod(std::atan2(hueY, hueX) / (2 * M_PI) + 1.0, 1.0);
+    saturation = std::clamp(saturation / totalWeight, MIN_SATURATION, MAX_SATURATION);
+    luminance = std::clamp(luminance / totalWeight, MIN_LUMINANCE, MAX_LUMINANCE);
+
+    // Yellow is much brighter than blue at the same lightness, so the lightness is
+    // searched for the luminance we want instead of being set directly.
+    QColor color;
+    double darker = 0.0;
+    double lighter = 1.0;
+    for (int i = 0; i < 12; i++) {
+        const double lightness = (darker + lighter) / 2;
+        color = QColor::fromHslF(hue, saturation, lightness);
+        if (relativeLuminance(color) < luminance)
+            darker = lightness;
+        else
+            lighter = lightness;
+    }
+    return color;
 }
 
 ModuleCategories ModuleInfo::categories() const

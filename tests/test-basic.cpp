@@ -1,10 +1,12 @@
 
 #include <QDebug>
+#include <QPainter>
 #include <QtTest>
 #include <iostream>
 #include <limits>
 #include "datactl/datatypes.h"
 #include "datactl/frametype.h"
+#include "moduleapi.h"
 #include "streams/stream.h"
 
 using namespace Syntalos;
@@ -135,6 +137,79 @@ private slots:
         matEnsureExclusive(mat, 8, 4, CV_16UC1);
         QVERIFY(mat.data != buffer);
         QCOMPARE(mat.type(), CV_16UC1);
+    }
+
+    void testModuleColorFromIcon()
+    {
+        // an icon with a large area of the first color and a smaller one of the second
+        class IconInfo : public ModuleInfo
+        {
+        public:
+            IconInfo(const QColor &large, const QColor &small)
+            {
+                QPixmap pixmap(32, 32);
+                pixmap.fill(large);
+                QPainter(&pixmap).fillRect(8, 8, 14, 14, small);
+                m_icon = QIcon(pixmap);
+            }
+            QIcon icon() const override
+            {
+                return m_icon;
+            }
+            AbstractModule *createModule(QObject *) override
+            {
+                return nullptr;
+            }
+
+        private:
+            QIcon m_icon;
+        };
+
+        const auto luminance = [](const QColor &c) {
+            return 0.2126 * std::pow(c.redF(), 2.2) + 0.7152 * std::pow(c.greenF(), 2.2)
+                   + 0.0722 * std::pow(c.blueF(), 2.2);
+        };
+        const auto hueDistance = [](const QColor &a, const QColor &b) {
+            return std::abs(std::remainder(a.hslHue() - b.hslHue(), 360.0));
+        };
+
+        // a bright, vivid color on dark blue-gray is the color of the icon, toned down
+        const QColor magenta(0xed, 0x22, 0x5d);
+        auto color = IconInfo(QColor(0x1e, 0x2a, 0x38), magenta).color();
+        QVERIFY2(hueDistance(color, magenta) < 8, qPrintable(color.name()));
+        QVERIFY(color.hslSaturationF() < magenta.hslSaturationF());
+
+        // two colors are not mixed into a third one
+        const QColor blue(0x30, 0x60, 0xd0);
+        color = IconInfo(blue, QColor(0xf0, 0xc0, 0x20)).color();
+        QVERIFY2(hueDistance(color, blue) < 8, qPrintable(color.name()));
+
+        // a related color nearby shifts the result a little towards it
+        const auto mixed = IconInfo(blue, QColor(0x20, 0xb0, 0xa0)).color();
+        QVERIFY2(mixed.hslHue() < color.hslHue() && mixed.hslHue() > 195, qPrintable(mixed.name()));
+
+        // whatever the icon looks like, the color can be seen on white and on dark backgrounds
+        const QList<QColor> iconColors = {
+            Qt::white,
+            Qt::black,
+            Qt::gray,
+            Qt::yellow,
+            Qt::blue,
+            Qt::cyan,
+            QColor(0x20, 0x00, 0x30),
+            QColor(0xff, 0xf0, 0xc0),
+        };
+        for (const auto &large : iconColors) {
+            for (const auto &small : iconColors) {
+                color = IconInfo(large, small).color();
+                QVERIFY2(luminance(color) > 0.08 && luminance(color) < 0.30, qPrintable(color.name()));
+                QVERIFY2(color.hslSaturationF() < 0.72, qPrintable(color.name()));
+            }
+        }
+
+        // an icon without color gets a neutral gray
+        color = IconInfo(Qt::white, Qt::darkGray).color();
+        QCOMPARE(color.hslSaturation(), 0);
     }
 
     void testStreamTypeCompatibility()

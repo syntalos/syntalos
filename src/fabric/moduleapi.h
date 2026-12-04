@@ -196,7 +196,10 @@ public:
     virtual void refreshIcon();
 
     /**
-     * @brief The dominant color for this module.
+     * @brief The color for this module.
+     *
+     * By default, this is the main hue of the icon in a moderate tone that
+     * is visible on light and on dark backgrounds.
      */
     virtual QColor color() const;
 
