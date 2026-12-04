@@ -32,6 +32,7 @@
 #include <QList>
 #include <QSet>
 #include <QTimer>
+#include <QVariantAnimation>
 
 #include "fabric/moduleapi.h"
 
@@ -363,6 +364,9 @@ private:
     AbstractModule *m_module;
     uint m_type;
     QColor m_shadowColor;
+    bool m_failed{false};
+    qreal m_failureStrength{1}; /// how strong the frame of a failed node is drawn right now
+    QVariantAnimation m_failurePulse;
 
     QIcon m_icon;
 

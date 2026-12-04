@@ -198,18 +198,6 @@ QColor ModuleInfo::color() const
     int meanSat = qBound(0, static_cast<int>(std::round(weightedSat / totalWeight)), 255);
     int meanVal = qBound(0, static_cast<int>(std::round(weightedVal / totalWeight)), 255);
 
-    // If the derived color falls too close to SyColorDanger, a red color we use to signal failure,
-    // shift it just past the "danger zone" toward orange so it stays visually distinct from an
-    // actual error indication.
-    const int dangerHue = SyColorDanger.hsvHue();
-    constexpr int dangerTolerance = 24;                                  // degrees either side of the danger hue
-    const int hueDiff = qAbs(((meanHue - dangerHue) + 540) % 360 - 180); // circular distance
-    const bool inDangerRedZone = hueDiff <= dangerTolerance && meanSat > 80;
-    if (inDangerRedZone) {
-        meanHue = (dangerHue + dangerTolerance + 12) % 360; // shift just past the zone, toward orange
-        meanSat = qMin(meanSat, 210);                       // slightly reduce saturation to look less alarming
-    }
-
     return QColor::fromHsv(meanHue, meanSat, meanVal);
 }
 

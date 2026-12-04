@@ -615,6 +615,21 @@ FlowGraphNode::FlowGraphNode(AbstractModule *module, uint type)
     effect->setOffset(is_darkest ? 0 : 2);
     QGraphicsPathItem::setGraphicsEffect(effect);
 
+    // the node of a failed module gets a red frame which slowly fades in and out
+    m_failurePulse.setDuration(2800);
+    m_failurePulse.setLoopCount(-1);
+    m_failurePulse.setStartValue(0.0);
+    m_failurePulse.setEndValue(1.0);
+    QObject::connect(
+        &m_failurePulse,
+        &QVariantAnimation::valueChanged,
+        &m_failurePulse,
+        [this](const QVariant &progress) {
+            // one full, smooth swing per loop
+            m_failureStrength = 0.5 + 0.5 * std::cos(progress.toReal() * 2 * M_PI);
+            update();
+        });
+
     updateNodeState(module->state());
 }
 
@@ -681,8 +696,7 @@ void FlowGraphNode::setShadowColor(const QColor &color)
 
 void FlowGraphNode::updateNodeState(ModuleState state)
 {
-    const auto effect = static_cast<QGraphicsDropShadowEffect *>(this->graphicsEffect());
-    effect->setColor(m_shadowColor);
+    m_failed = false;
 
     switch (state) {
     case ModuleState::INITIALIZING:
@@ -712,14 +726,19 @@ void FlowGraphNode::updateNodeState(ModuleState state)
     case ModuleState::ERROR:
         m_statusPix->setPixmap(QIcon(QPixmap(":/status/error")).pixmap(24, 24));
         m_statusText->setPlainText(QStringLiteral("Error!"));
-        effect->setColor(SyColorDanger);
+        m_failed = true;
         break;
     default:
         m_statusPix->setPixmap(QIcon(QPixmap(":/status/preparing")).pixmap(24, 24));
         m_statusText->setPlainText(QStringLiteral("Module is in an unknown state."));
-        effect->setColor(SyColorDanger);
+        m_failed = true;
         break;
     }
+
+    if (!m_failed)
+        m_failurePulse.stop();
+    else if (m_failurePulse.state() != QAbstractAnimation::Running)
+        m_failurePulse.start();
 
     updatePath();
 }
@@ -904,6 +923,11 @@ void FlowGraphNode::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         m_infoText->setDefaultTextColor(defaultColor);
         painter->setPen(foreground);
         painter->setBrush(background);
+    }
+    if (m_failed) {
+        QColor frameColor = SyColorDanger;
+        frameColor.setAlphaF(0.3 + 0.7 * m_failureStrength);
+        painter->setPen(QPen(frameColor, 4));
     }
 
     painter->drawPath(QGraphicsPathItem::path());
