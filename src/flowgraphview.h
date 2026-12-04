@@ -367,6 +367,7 @@ private:
     bool m_failed{false};
     qreal m_failureStrength{1}; /// how strong the frame of a failed node is drawn right now
     QVariantAnimation m_failurePulse;
+    QGraphicsPathItem *m_failureHalo;
 
     QIcon m_icon;
 

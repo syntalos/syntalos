@@ -599,6 +599,11 @@ FlowGraphNode::FlowGraphNode(AbstractModule *module, uint type)
     m_infoText = new QGraphicsTextItem(this);
     m_canFailPix = new QGraphicsPixmapItem(this);
 
+    m_failureHalo = new QGraphicsPathItem(this);
+    m_failureHalo->setFlag(QGraphicsItem::ItemStacksBehindParent);
+    m_failureHalo->setPen(Qt::NoPen);
+    m_failureHalo->setBrush(SyColorDanger);
+
     QGraphicsPathItem::setFlag(QGraphicsItem::ItemIsMovable);
     QGraphicsPathItem::setFlag(QGraphicsItem::ItemIsSelectable);
 
@@ -615,7 +620,7 @@ FlowGraphNode::FlowGraphNode(AbstractModule *module, uint type)
     effect->setOffset(is_darkest ? 0 : 2);
     QGraphicsPathItem::setGraphicsEffect(effect);
 
-    // the node of a failed module gets a red frame which slowly fades in and out
+    // the node of a failed module gets a red frame and halo, which slowly fades in and out
     m_failurePulse.setDuration(2800);
     m_failurePulse.setLoopCount(-1);
     m_failurePulse.setStartValue(0.0);
@@ -627,6 +632,7 @@ FlowGraphNode::FlowGraphNode(AbstractModule *module, uint type)
         [this](const QVariant &progress) {
             // one full, smooth swing per loop
             m_failureStrength = 0.5 + 0.5 * std::cos(progress.toReal() * 2 * M_PI);
+            m_failureHalo->setOpacity(0.4 * m_failureStrength);
             update();
         });
 
@@ -735,6 +741,7 @@ void FlowGraphNode::updateNodeState(ModuleState state)
         break;
     }
 
+    m_failureHalo->setVisible(m_failed);
     if (!m_failed)
         m_failurePulse.stop();
     else if (m_failurePulse.state() != QAbstractAnimation::Running)
@@ -898,6 +905,11 @@ void FlowGraphNode::updatePath(void)
     QPainterPath path;
     path.addRoundedRect(-width / 2, 0, width, height + 6, 5, 5);
     QGraphicsPathItem::setPath(path);
+
+    // a band around the node, and nothing under it: its body is translucent
+    QPainterPathStroker halo;
+    halo.setWidth(14);
+    m_failureHalo->setPath(halo.createStroke(path).subtracted(path));
 }
 
 void FlowGraphNode::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *)
