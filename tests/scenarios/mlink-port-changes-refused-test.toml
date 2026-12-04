@@ -1,6 +1,6 @@
-# "Port Changer" tries to add, rename and remove ports of its own once the run is active.
-# Syntalos has to refuse all of that and say so, and the module's ports have to keep working:
-# It only forwards rows to the table if every attempt was refused.
+# "Port Changer" tries to add, rename and remove its own ports during a run.
+# Syntalos must refuse and log every attempt, and the existing ports must keep working:
+# the module only forwards rows to the table if every attempt was refused.
 [test]
 name = "MLink Port Changes Refused Test"
 project_file = "projects/mlink-port-changes-refused.syct"
