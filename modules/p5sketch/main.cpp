@@ -18,6 +18,7 @@
  */
 
 #include <QApplication>
+#include <QIcon>
 #include <iostream>
 #include <csignal>
 #include <sys/prctl.h>
@@ -56,6 +57,9 @@ int main(int argc, char *argv[])
         std::cerr << "Failed to determine module data directory: " << moduleDir.error() << std::endl;
         return 5;
     }
+
+    // all our windows show the icon of the module
+    app.setWindowIcon(QIcon(QString::fromStdString((*moduleDir / "p5sketch.svg").string())));
 
     P5SketchModule mod(slink.get(), QString::fromStdString(moduleDir->string()));
 
