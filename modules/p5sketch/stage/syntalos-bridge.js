@@ -277,15 +277,24 @@
 
   // ---- data ---------------------------------------------------------------
 
+  // position (from 1) of a NaN or Infinity in a table row, which JSON would turn into null on its way
+  function nonFiniteCell(value) {
+    const cells = Array.isArray(value) ? value : [value];
+    return cells.findIndex((cell) => typeof cell === 'number' && !Number.isFinite(cell)) + 1;
+  }
+
   // with {time: true}, a table row gets the time of the master clock as its first cell
   function send(portId, value, { time = false } = {}) {
     const port = findPort(portId, 'out');
+    let badCell = 0;
     if (!port)
       usageError(`syntalos.send(): '${portId}' is not an output port. Ports are set up in the Studio.`);
     else if (port.type === 'Frame')
       usageError(`syntalos.send(): '${portId}' is for video frames, they are sent with syntalos.sendCanvas().`);
     else if (time && port.type !== 'TableRow')
       usageError(`syntalos.send(): only table rows can get the time added, '${portId}' is for ${port.type} data.`);
+    else if (port.type === 'TableRow' && (badCell = nonFiniteCell(value)))
+      usageError(`syntalos.send() to '${portId}': cell ${badCell} is not a finite number.`);
     else
       bridge?.send(portId, value, time);
   }

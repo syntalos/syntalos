@@ -47,7 +47,6 @@ static constexpr KindName<LineCommandKind> LINE_KIND_NAMES[] = {
     {LineCommandKind::WRITE_ANALOG,        "writeAnalog"_L1      },
     {LineCommandKind::WRITE_DIGITAL_PULSE, "writeDigitalPulse"_L1},
     {LineCommandKind::WRITE_ANALOG_PULSE,  "writeAnalogPulse"_L1 },
-    {LineCommandKind::CUSTOM,              "custom"_L1           },
 };
 
 static QString controlKindName(ControlCommandKind kind)
@@ -67,6 +66,43 @@ static std::expected<Kind, QString> kindFromName(std::span<const KindName<Kind>>
     for (const auto &entry : names)
         known << entry.second;
     return std::unexpected(QStringLiteral("unknown kind '%1' (known: %2)").arg(name, known.join(QStringLiteral(", "))));
+}
+
+static bool isNumber(const QVariant &value)
+{
+    switch (value.typeId()) {
+    case QMetaType::Int:
+    case QMetaType::UInt:
+    case QMetaType::LongLong:
+    case QMetaType::ULongLong:
+    case QMetaType::Double:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/**
+ * Read a whole number from 0 to @p max from a command object. A command goes to hardware,
+ * so a missing or wrong number is an error, it must not quietly become something else.
+ */
+static std::expected<quint64, QString> commandNumber(
+    const QVariantMap &map,
+    const QString &key,
+    quint64 max,
+    bool required = false)
+{
+    const auto value = map.value(key);
+    if (!value.isValid() || value.isNull()) {
+        if (required)
+            return std::unexpected(QStringLiteral("'%1' is missing").arg(key));
+        return 0;
+    }
+
+    const auto number = value.toDouble();
+    if (!isNumber(value) || number < 0 || number > static_cast<double>(max) || std::trunc(number) != number)
+        return std::unexpected(QStringLiteral("'%1' has to be a whole number from 0 to %2").arg(key).arg(max));
+    return static_cast<quint64>(number);
 }
 
 static QVariant fromTableRow(const TableRow &row)
@@ -204,8 +240,15 @@ std::expected<TableRow, QString> tableRowFromSketch(const QVariant &value)
     const auto cells = value.typeId() == QMetaType::QVariantList ? value.toList() : QVariantList{value};
     TableRow row;
     row.reserve(static_cast<int>(cells.size()));
-    for (const auto &cell : cells)
+    for (qsizetype i = 0; i < cells.size(); i++) {
+        const auto &cell = cells[i];
+        // these would end up as empty cells, which nobody notices before looking at the data
+        if (cell.isNull() || cell.typeId() == QMetaType::QVariantList || cell.typeId() == QMetaType::QVariantMap)
+            return std::unexpected(
+                QStringLiteral("cell %1 is empty, an object or an array; it has to be a number, text or boolean")
+                    .arg(i + 1));
         row.append(cell.toString().toStdString());
+    }
     return row;
 }
 
@@ -213,18 +256,32 @@ std::expected<LineCommand, QString> lineCommandFromSketch(const QVariant &value)
 {
     if (value.typeId() != QMetaType::QVariantMap)
         return std::unexpected(QStringLiteral("expected an object like {kind: 'writeDigital', lineId: 2, value: 1}"));
-    const auto map = value.toMap();
+    auto map = value.toMap();
 
     const auto kind = kindFromName<LineCommandKind>(LINE_KIND_NAMES, map.value(QStringLiteral("kind")).toString());
     if (!kind)
         return std::unexpected(kind.error());
 
-    LineCommand cmd(
-        *kind,
-        static_cast<uint16_t>(map.value(QStringLiteral("lineId")).toUInt()),
-        map.value(QStringLiteral("value")).toUInt());
-    cmd.duration = microseconds_t(std::max(map.value(QStringLiteral("durationUsec")).toLongLong(), 0LL));
-    cmd.flags = LineModeFlags(map.value(QStringLiteral("flags")).toUInt());
+    const auto lineId = commandNumber(map, QStringLiteral("lineId"), UINT16_MAX, true);
+    // a digital line is often set from a condition, like {value: mouseIsPressed}
+    const auto rawValue = map.value(QStringLiteral("value"));
+    if (rawValue.typeId() == QMetaType::Bool)
+        map.insert(QStringLiteral("value"), rawValue.toBool() ? 1 : 0);
+
+    // the longest duration a JavaScript number holds exactly
+    constexpr quint64 MAX_DURATION_USEC = (1ULL << 53) - 1;
+
+    const auto lineValue = commandNumber(map, QStringLiteral("value"), UINT32_MAX);
+    const auto duration = commandNumber(map, QStringLiteral("durationUsec"), MAX_DURATION_USEC);
+    const auto flags = commandNumber(map, QStringLiteral("flags"), UINT32_MAX);
+    for (const auto *field : {&lineId, &lineValue, &duration, &flags}) {
+        if (!*field)
+            return std::unexpected(field->error());
+    }
+
+    LineCommand cmd(*kind, static_cast<uint16_t>(*lineId), static_cast<uint32_t>(*lineValue));
+    cmd.duration = microseconds_t(static_cast<int64_t>(*duration));
+    cmd.flags = LineModeFlags(static_cast<uint32_t>(*flags));
     return cmd;
 }
 
@@ -245,9 +302,13 @@ std::expected<ControlCommand, QString> controlCommandFromSketch(const QVariant &
     if (!kind)
         return std::unexpected(kind.error());
 
+    const auto duration = commandNumber(map, QStringLiteral("durationMsec"), INT32_MAX);
+    if (!duration)
+        return std::unexpected(duration.error());
+
     ControlCommand cmd(*kind);
     cmd.command = map.value(QStringLiteral("command")).toString().toStdString();
-    cmd.setDuration(static_cast<ulong>(std::max(map.value(QStringLiteral("durationMsec")).toDouble(), 0.0)));
+    cmd.setDuration(static_cast<ulong>(*duration));
     return cmd;
 }
 

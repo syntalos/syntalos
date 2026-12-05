@@ -373,6 +373,15 @@ private slots:
         })
                      .has_value());
         QVERIFY(!tableRowFromSketch(QVariant()).has_value());
+        // cells that would silently end up empty
+        QVERIFY(!tableRowFromSketch(
+                     QVariantList{
+                         1,
+                         QVariantList{2, 3}
+        })
+                     .has_value());
+        QVERIFY(!tableRowFromSketch(QVariantList{1, QVariantMap{{"x", 2}}}).has_value());
+        QVERIFY(!tableRowFromSketch(QVariantList{1, QVariant()}).has_value());
 
         auto control = controlCommandFromSketch(QStringLiteral("start"));
         QVERIFY(control.has_value());
@@ -390,6 +399,12 @@ private slots:
         QVERIFY(!controlCommandFromSketch(QStringLiteral("strat")).has_value());
         QVERIFY(!controlCommandFromSketch(QVariantMap{}).has_value());
         QVERIFY(!controlCommandFromSketch(7).has_value());
+        QVERIFY(!controlCommandFromSketch(
+                     QVariantMap{
+                         {"kind",         "start"},
+                         {"durationMsec", -5     }
+        })
+                     .has_value());
 
         const auto line = lineCommandFromSketch(
             QVariantMap{
@@ -408,6 +423,74 @@ private slots:
         })
                      .has_value());
         QVERIFY(!lineCommandFromSketch(QStringLiteral("writeDigital")).has_value());
+
+        // commands go to hardware, a wrong number must not turn into another one
+        const auto writeDigital = [](const QVariantMap &fields) {
+            QVariantMap map = fields;
+            map.insert(QStringLiteral("kind"), QStringLiteral("writeDigital"));
+            return lineCommandFromSketch(map);
+        };
+        QVERIFY(writeDigital({
+                                 {"lineId", 3}
+        })
+                    .has_value());
+        QVERIFY(!writeDigital({
+                                  {"line", 3}
+        })
+                     .has_value());
+        QVERIFY(!writeDigital({
+                                  {"lineId", 70000}
+        })
+                     .has_value());
+        QVERIFY(!writeDigital({
+                                  {"lineId", 3 },
+                                  {"value",  -1}
+        })
+                     .has_value());
+        QVERIFY(!writeDigital({
+                                  {"lineId", 3  },
+                                  {"value",  1.5}
+        })
+                     .has_value());
+        QVERIFY(!writeDigital({
+                                  {"lineId", QStringLiteral("3")}
+        })
+                     .has_value());
+        QVERIFY(!writeDigital({
+                                  {"lineId",       3  },
+                                  {"durationUsec", -10}
+        })
+                     .has_value());
+
+        // a digital line is often set from a condition, but a line ID must be a number
+        const QVariantMap pressed{
+            {"lineId", 3   },
+            {"value",  true}
+        };
+        QCOMPARE(writeDigital(pressed)->value, 1u);
+        const QVariantMap released{
+            {"lineId", 3    },
+            {"value",  false}
+        };
+        QCOMPARE(writeDigital(released)->value, 0u);
+        const QVariantMap boolLine{
+            {"lineId", true}
+        };
+        QVERIFY(!writeDigital(boolLine).has_value());
+
+        // a sketch can't fill the payload of a custom command
+        const QVariantMap custom{
+            {"kind",   "custom"},
+            {"lineId", 3       }
+        };
+        QVERIFY(!lineCommandFromSketch(custom).has_value());
+
+        // an hour-long pulse
+        const QVariantMap longPulse{
+            {"lineId",       3     },
+            {"durationUsec", 3600e6}
+        };
+        QCOMPARE(writeDigital(longPulse)->duration.count(), 3600000000LL);
     }
 };
 

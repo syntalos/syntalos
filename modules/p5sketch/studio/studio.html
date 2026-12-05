@@ -116,7 +116,7 @@
               or <code>{kind, command, durationMsec}</code> with the kind <code>'custom'</code>)
               or a line command <code>{kind, lineId, value, durationUsec, flags}</code>
               (kinds: <code>setMode</code>, <code>writeDigital</code>, <code>writeAnalog</code>,
-              <code>writeDigitalPulse</code>, <code>writeAnalogPulse</code>, <code>custom</code>).</dd>
+              <code>writeDigitalPulse</code>, <code>writeAnalogPulse</code>).</dd>
             <dt><code>syntalos.send(port, row, {time: true})</code></dt>
             <dd>Send a table row with the time as its first cell. Syntalos adds the time when the row arrives,
               which is more exact than <code>syntalos.timeSinceStartUsec()</code>.</dd>
