@@ -143,10 +143,7 @@ void AssetManager::verifyAll()
         return;
 
     if (newStatus == Status::CORRUPT)
-        SY_LOG_WARNING(
-            logAssets,
-            "Downloaded files in {} do not have the expected content.",
-            assetRootDir().toStdString());
+        SY_LOG_WARNING(logAssets, "Downloaded files in {} are outdated or damaged.", assetRootDir().toStdString());
     m_status = newStatus;
     Q_EMIT statusChanged(m_status);
 }

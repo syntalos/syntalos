@@ -200,7 +200,7 @@
     $('#asset-banner').hidden = status === 'ready';
     $('#asset-banner-text').textContent = {
       missing: 'p5.js and the editor have to be downloaded once before sketches can be written and shown.',
-      corrupt: 'The downloaded copy of p5.js or the editor is damaged and has to be downloaded again.',
+      corrupt: 'The downloaded copy of p5.js or the editor is outdated or damaged and has to be downloaded again.',
       downloading: 'Downloading p5.js and the editor …',
     }[status] ?? '';
     $('#btn-download').hidden = status === 'downloading';
