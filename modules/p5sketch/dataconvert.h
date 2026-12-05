@@ -31,8 +31,21 @@ namespace Syntalos::P5
  * @brief A data item in the form a sketch receives it.
  */
 struct SketchData {
-    QVariant value;
-    int stride{1}; /// only every n-th sample of a signal block was kept
+    QVariant value; /// null for a signal block of which no sample was kept
+    int stride{1};  /// only every n-th sample of a signal block was kept
+};
+
+/**
+ * @brief How the signal of a port is thinned out for the sketch.
+ *
+ * A sketch only draws at the refresh rate of the screen, and every value costs time to
+ * pass on. So only every n-th sample is kept, continuing across blocks, to stay within
+ * a budget of values per second however many channels a signal has.
+ */
+struct SignalThinning {
+    double sampleRate{0}; /// samples per second and channel, 0 if unknown
+    int stride{0};        /// 0 until the first block tells us the number of channels
+    int skip{0};          /// samples to leave out at the start of the next block
 };
 
 /**
@@ -43,9 +56,10 @@ struct SketchData {
  * in Syntalos. Frames are not handled here, they have their own transport.
  *
  * @param data The item to convert.
+ * @param thinning How the signal of this port is thinned, updated with every signal block.
  * @return The converted item, or nothing if sketches can not receive this data type.
  */
-std::optional<SketchData> toSketchData(BaseDataType &data);
+std::optional<SketchData> toSketchData(BaseDataType &data, SignalThinning &thinning);
 
 /**
  * @brief Convert the metadata of a port into its JavaScript form.

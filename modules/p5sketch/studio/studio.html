@@ -99,7 +99,7 @@
               a line reading <code>{lineId, value, timeUsec}</code>,
               a control command <code>{kind, command, durationMsec}</code> or
               a signal block <code>{timestamps, data, rows, cols, stride}</code>
-              (of a large block, only every <code>stride</code>-th sample is passed on).
+              (of a fast signal, only every <code>stride</code>-th sample is passed on).
               Line readings and signal blocks say when they were recorded, rows and commands have no time.</dd>
             <dt><code>syntalos.metadata(port)</code></dt>
             <dd>What the source of an input port announced for the run, once it has started: the

@@ -316,7 +316,8 @@ private slots:
         row.append("12.5");
         row.append("left");
         row.append("");
-        auto data = toSketchData(row);
+        SignalThinning thinning;
+        auto data = toSketchData(row, thinning);
         QVERIFY(data.has_value());
         QCOMPARE(data->value.toList(), (QVariantList{12.5, QStringLiteral("left"), QString()}));
 
@@ -326,39 +327,73 @@ private slots:
         oddRow.append("-inf");
         oddRow.append("1e3");
         QCOMPARE(
-            toSketchData(oddRow)->value.toList(),
+            toSketchData(oddRow, thinning)->value.toList(),
             (QVariantList{QStringLiteral("nan"), QStringLiteral("-inf"), 1000.0}));
 
         ControlCommand cmd(ControlCommandKind::PAUSE);
         cmd.setDuration(250);
-        data = toSketchData(cmd);
+        data = toSketchData(cmd, thinning);
         QVERIFY(data.has_value());
         QCOMPARE(data->value.toMap().value("kind").toString(), QStringLiteral("pause"));
         QCOMPARE(data->value.toMap().value("durationMsec").toInt(), 250);
 
-        // timestamps are passed on as they are, big blocks are thinned out
+        // timestamps are passed on as they are, without a known sample rate big blocks are thinned out
         SignalBlockF32 block(10000, 2);
         for (int i = 0; i < 10000; i++)
             block.timestamps[i] = static_cast<uint64_t>(i) * 500;
-        data = toSketchData(block);
+        data = toSketchData(block, thinning);
         QVERIFY(data.has_value());
-        QCOMPARE(data->stride, 3);
+        QCOMPARE(data->stride, 6);
         const auto signal = data->value.toMap();
         QCOMPARE(signal.value("cols").toInt(), 2);
-        QCOMPARE(signal.value("rows").toInt(), 3334);
-        QCOMPARE(signal.value("length").toInt(), 3334);
-        QCOMPARE(signal.value("data").toList().size(), 3334);
-        QCOMPARE(signal.value("timestamps").toList().at(1).toDouble(), 1500.0);
+        QCOMPARE(signal.value("rows").toInt(), 1667);
+        QCOMPARE(signal.value("length").toInt(), 1667);
+        QCOMPARE(signal.value("data").toList().size(), 1667);
+        QCOMPARE(signal.value("timestamps").toList().at(1).toDouble(), 3000.0);
+
+        // with a sample rate, the values per second are limited, and the samples stay evenly spaced across blocks
+        SignalThinning fast{.sampleRate = 200000};
+        SignalBlockF32 small(10, 2);
+        for (int i = 0; i < 10; i++)
+            small.timestamps[i] = static_cast<uint64_t>(i);
+        data = toSketchData(small, fast);
+        QCOMPARE(data->stride, 4);
+        QCOMPARE(data->value.toMap().value("timestamps").toList(), (QVariantList{0.0, 4.0, 8.0}));
+        data = toSketchData(small, fast);
+        QCOMPARE(data->value.toMap().value("timestamps").toList(), (QVariantList{2.0, 6.0}));
+
+        // blocks shorter than the stride are thinned just the same, and the ones without a kept sample are left out
+        SignalThinning probe{.sampleRate = 30000, .stride = 0};
+        SignalBlockI16 single(1, 384);
+        int kept = 0;
+        int emptyBlocks = 0;
+        for (int i = 0; i < 30000; i++) {
+            data = toSketchData(single, probe);
+            QVERIFY(data.has_value());
+            if (data->value.isNull())
+                emptyBlocks++;
+            else
+                kept += data->value.toMap().value("rows").toInt();
+        }
+        QCOMPARE(probe.stride, 116);
+        QCOMPARE(kept, 259);
+        QCOMPARE(emptyBlocks, 30000 - 259);
+
+        // a slow signal is passed on completely
+        SignalThinning slow{.sampleRate = 1000};
+        data = toSketchData(block, slow);
+        QCOMPARE(data->stride, 1);
+        QCOMPARE(data->value.toMap().value("rows").toInt(), 10000);
 
         LineReading reading;
         reading.time = microseconds_t(1234567);
-        data = toSketchData(reading);
+        data = toSketchData(reading, thinning);
         QVERIFY(data.has_value());
         QCOMPARE(data->value.toMap().value("timeUsec").toLongLong(), 1234567);
 
         // frames have their own transport
         Frame frame;
-        QVERIFY(!toSketchData(frame).has_value());
+        QVERIFY(!toSketchData(frame, thinning).has_value());
     }
 
     void dataFromSketch()

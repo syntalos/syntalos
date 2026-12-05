@@ -138,19 +138,27 @@ static QVariant fromControlCommand(const ControlCommand &cmd)
 }
 
 template<typename Block>
-static SketchData fromSignalBlock(const Block &block)
+static SketchData fromSignalBlock(const Block &block, SignalThinning &thinning)
 {
-    // a sketch only draws at the refresh rate of the screen, more samples per block
-    // would just cost time to convert
-    constexpr int MAX_SAMPLES = 4096;
+    constexpr double MAX_VALUES_PER_SEC = 100'000;
+    // if we don't know the sample rate, assume blocks to arrive about this often
+    constexpr double BLOCKS_PER_SEC = 30;
 
     const auto rows = static_cast<int>(block.data.rows());
     const auto cols = static_cast<int>(block.data.cols());
-    const int stride = std::max((rows + MAX_SAMPLES - 1) / MAX_SAMPLES, 1);
+    if (thinning.stride == 0 && thinning.sampleRate > 0)
+        thinning.stride = std::max(static_cast<int>(std::ceil(thinning.sampleRate * cols / MAX_VALUES_PER_SEC)), 1);
+    const int stride = thinning.stride > 0
+                           ? thinning.stride
+                           : std::max(
+                                 static_cast<int>(std::ceil(rows * cols * BLOCKS_PER_SEC / MAX_VALUES_PER_SEC)),
+                                 1);
 
     QVariantList timestamps;
     QVariantList samples;
-    for (int r = 0; r < rows; r += stride) {
+    // a block that is shorter than the gap to the next sample is left out completely
+    int r = thinning.skip;
+    for (; r < rows; r += stride) {
         if (r < static_cast<int>(block.timestamps.size()))
             timestamps << static_cast<double>(block.timestamps[r]);
         QVariantList sample;
@@ -159,6 +167,9 @@ static SketchData fromSignalBlock(const Block &block)
             sample << static_cast<double>(block.data(r, c));
         samples << QVariant(sample);
     }
+    thinning.skip = r - rows;
+    if (samples.isEmpty())
+        return SketchData{{}, stride};
 
     return SketchData{
         QVariantMap{
@@ -211,7 +222,7 @@ QVariantMap metadataForSketch(const MetaStringMap &metadata)
     return map;
 }
 
-std::optional<SketchData> toSketchData(BaseDataType &data)
+std::optional<SketchData> toSketchData(BaseDataType &data, SignalThinning &thinning)
 {
     switch (data.typeId()) {
     case BaseDataType::TableRow:
@@ -226,7 +237,7 @@ std::optional<SketchData> toSketchData(BaseDataType &data)
 
     std::optional<SketchData> result;
     visitSignalBlock(data, [&](auto &block) {
-        result = fromSignalBlock(block);
+        result = fromSignalBlock(block, thinning);
     });
     return result;
 }

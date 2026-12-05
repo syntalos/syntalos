@@ -29,6 +29,7 @@
 #include <opencv2/core.hpp>
 #include <syntalos-mlink>
 
+#include "dataconvert.h"
 #include "mediaaccess.h"
 #include "sketchsettings.h"
 
@@ -156,6 +157,7 @@ private:
 
         QStringList outColumns; /// column names the sketch gave for the rows it sends
 
+        SignalThinning thinning;
         bool strideWarned{false};
 
         uint64_t framesSent{0};

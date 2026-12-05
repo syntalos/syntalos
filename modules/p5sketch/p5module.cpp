@@ -950,9 +950,11 @@ void P5SketchModule::start()
 
     // Syntalos has sent us the metadata of all input ports by now
     QVariantMap inputMetadata;
-    for (const auto &port : m_ports) {
-        if (port.in)
-            inputMetadata.insert(port.def.id, metadataForSketch(port.in->metadata()));
+    for (auto &port : m_ports) {
+        if (!port.in)
+            continue;
+        inputMetadata.insert(port.def.id, metadataForSketch(port.in->metadata()));
+        port.thinning = SignalThinning{.sampleRate = port.in->metadataValueOr("sample_rate", 0.0)};
     }
     m_stageBridge->setInputMetadata(inputMetadata);
     m_stageBridge->setRunning(true);
@@ -1034,18 +1036,21 @@ void P5SketchModule::onInputData(const QString &portId, BaseDataType &data)
         return;
     }
 
-    const auto converted = toSketchData(data);
+    const auto converted = toSketchData(data, port->thinning);
     if (!converted) {
         logWarning(QStringLiteral("Received data on '%1' that sketches can not use.").arg(portId));
         return;
     }
     if (converted->stride > 1 && !port->strideWarned) {
         port->strideWarned = true;
-        logWarning(
-            QStringLiteral("The signal blocks on '%1' are large, only one in %2 samples is passed to the sketch.")
-                .arg(portId)
-                .arg(converted->stride));
+        logWarning(QStringLiteral(
+                       "The signal on '%1' has more values than a sketch can draw, only one in %2 samples is "
+                       "passed on.")
+                       .arg(portId)
+                       .arg(converted->stride));
     }
+    if (converted->value.isNull())
+        return;
 
     Q_EMIT m_stageBridge->dataReceived(portId, converted->value);
 }
