@@ -20,7 +20,9 @@
   let sketch = null;        // the p5 instance
   let ports = [];
   let options = {};
-  let running = false;
+  let running = false;      // a run is active
+  let setupDone = false;    // setup() of the sketch has finished
+  let started = false;      // the onStart() handlers were called for this run, so data is passed on
   // QWebChannel sends property changes like 'running' on a timer, but plain signals like
   // dataReceived and the frame socket deliver at once. So the first data and frames of a run
   // can arrive before runningChanged, and wait here (and in arrivedFrames) until then.
@@ -164,8 +166,8 @@
     if (!port || buffer.byteLength !== HEADER_SIZE + width * height * 4) return;
 
     // Only the latest frame of a port is of interest, it is handed out with the next animation frame.
-    // While arrivedFrames has frames, a delivery is pending: an animation frame, or runningChanged
-    // if we wait for the run to start.
+    // While arrivedFrames has frames, a delivery is pending: an animation frame, or beginRun()
+    // if we wait for onStart() to be called.
     if (arrivedFrames.size === 0) requestAnimationFrame(deliverFrames);
     arrivedFrames.set(port.id, {
       pixels: new ImageData(new Uint8ClampedArray(buffer, HEADER_SIZE), width, height),
@@ -190,8 +192,8 @@
   }
 
   function deliverFrames() {
-    // just like data, frames may arrive before we know that a run has started, keep them until then
-    if (!running) return;
+    // just like data, frames may arrive before onStart() was called, keep them until then
+    if (!started) return;
 
     const frames = [...arrivedFrames];
     arrivedFrames.clear();
@@ -319,11 +321,30 @@
   }
 
   function onSetupDone() {
+    setupDone = true;
     reportedCanvasSize = canvasSize().join('x');
     fitCanvas();
     bridge?.sketchReady(REVISION, ...canvasSize());
     // a sketch that is loaded during a run would never see it start otherwise
-    if (running) callHandlers(startHandlers);
+    beginRun();
+  }
+
+  // Call the onStart() handlers once per run, after setup() and before any data or frames,
+  // then pass on what has arrived in the meantime.
+  function beginRun() {
+    if (started || !running || !setupDone) return;
+    started = true;
+    callHandlers(startHandlers);
+    for (const [portId, value] of earlyData.splice(0))
+      callHandlers(dataHandlers.get(portId), value);
+    deliverFrames();
+  }
+
+  function endRun() {
+    if (started) callHandlers(stopHandlers);
+    started = false;
+    earlyData.length = 0;
+    arrivedFrames.clear();
   }
 
   function onDrawDone() {
@@ -414,26 +435,22 @@
       });
       bridge.timeAnchorChanged.connect(setClockAnchor);
       bridge.runningChanged.connect((nowRunning) => {
+        if (nowRunning === running) return;
         running = nowRunning;
         nextCaptureMsec = 0;
         // timeAnchorChanged may only reach us after this, so take the new reading here
         setClockAnchor(bridge.timeAnchor);
-        callHandlers(running ? startHandlers : stopHandlers);
-
-        if (running) {
-          // onStart() was called, now pass on what arrived before it
-          for (const [portId, value] of earlyData.splice(0))
-            callHandlers(dataHandlers.get(portId), value);
-          deliverFrames();
-        } else {
-          earlyData.length = 0;
-          arrivedFrames.clear();
-        }
+        if (running) beginRun();
+        else endRun();
       });
       bridge.dataReceived.connect((portId, value) => {
-        // data is only sent during a run, so if we don't know about one yet, we are about to be told (see earlyData)
-        if (running) callHandlers(dataHandlers.get(portId), value);
-        else earlyData.push([portId, value]);
+        if (started) {
+          callHandlers(dataHandlers.get(portId), value);
+        } else if (!running) {
+          // data is only sent during a run, so we are about to be told about one (see earlyData)
+          earlyData.push([portId, value]);
+        }
+        // otherwise this sketch was loaded during the run, it gets data once its setup() is done
       });
 
       connectSocket(bridge.frameSocketUrl);
