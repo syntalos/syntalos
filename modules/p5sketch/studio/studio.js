@@ -121,9 +121,11 @@
     studio.setPortEditsPending(pending);
   }
 
-  // the ports and the sketch must stay as they are while a run is being prepared or active
+  // While a run is being prepared or active, the sketch can't be stopped (only edited), and the
+  // ports and the recording options stay as they are.
   function updateRunControls() {
-    for (const control of document.querySelectorAll('#ports input, #ports select, #ports button'))
+    const controls = '#ports input, #ports select, #ports button, #recording input, #recording select';
+    for (const control of document.querySelectorAll(controls))
       control.disabled = studio.runActive;
     $('#btn-stop').disabled = studio.runActive;
   }
