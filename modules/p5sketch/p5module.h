@@ -191,6 +191,8 @@ private:
     void setProjectDir(const fs::path &dir);
     void updateSketchFilesDir();
     void loadSketch();
+    QUrl stagePageUrl() const;
+    void onStageHung();
     void raiseSketchError(const QString &message);
     void rejectSketchOutput(const QString &message);
     void warnAboutSketchOutput(const QString &message);
@@ -230,6 +232,8 @@ private:
     QList<QWebEnginePermission> m_mediaRequests; /// waiting for the answer of the user
 
     QTimer m_anchorTimer;
+    QTimer m_stageWatchdog;                          /// runs while we wait for the Stage page to answer
+    bool m_stageKillPending{false};                  /// we ended the renderer of the Stage, it did not crash
     ModuleState m_studioState{ModuleState::UNKNOWN}; /// the state the Studio was told about
     bool m_quitRequested{false};
 

@@ -31,6 +31,7 @@
 #include <QWebEngineSettings>
 #include <QWebEngineView>
 #include <algorithm>
+#include <csignal>
 
 #include "assetmanager.h"
 #include "dataconvert.h"
@@ -92,6 +93,11 @@ P5SketchModule::P5SketchModule(SyntalosLink *slink, const QString &moduleDir, QO
 
     m_anchorTimer.setInterval(1000);
     connect(&m_anchorTimer, &QTimer::timeout, this, &P5SketchModule::sendTimeAnchor);
+
+    // even a busy sketch answers between two frames, so this is more than enough
+    m_stageWatchdog.setSingleShot(true);
+    m_stageWatchdog.setInterval(2000);
+    connect(&m_stageWatchdog, &QTimer::timeout, this, &P5SketchModule::onStageHung);
 
     m_link->setShowSettingsCallback([this]() {
         showStudio();
@@ -445,6 +451,11 @@ void P5SketchModule::ensureStage()
         &QWebEnginePage::renderProcessTerminated,
         this,
         [this](QWebEnginePage::RenderProcessTerminationStatus status, int exitCode) {
+            // the page gets a fresh renderer for the sketch it was about to load
+            if (std::exchange(m_stageKillPending, false)) {
+                m_stage->view()->load(stagePageUrl());
+                return;
+            }
             if (status == QWebEnginePage::NormalTerminationStatus)
                 return;
             m_stageState = StageState::LOADED;
@@ -500,7 +511,39 @@ void P5SketchModule::loadSketch()
 
     // the revision keeps the page from using a previous sketch it still has cached
     m_sketchRevision++;
-    m_stage->view()->load(QUrl(QStringLiteral("sy-p5://sketch/index.html?rev=%1").arg(m_sketchRevision)));
+
+    // A sketch in an endless loop keeps its renderer from ever getting to the next page, which
+    // happens easily with auto-refresh and a half-typed loop. So the page has to answer first.
+    if (m_stage->page()->renderProcessPid() <= 0) {
+        m_stage->view()->load(stagePageUrl());
+        return;
+    }
+    m_stageWatchdog.start();
+    m_stage->page()->runJavaScript(QStringLiteral("0"), [this, revision = m_sketchRevision](const QVariant &) {
+        if (revision != m_sketchRevision || !m_stageWatchdog.isActive())
+            return;
+        m_stageWatchdog.stop();
+        m_stage->view()->load(stagePageUrl());
+    });
+}
+
+QUrl P5SketchModule::stagePageUrl() const
+{
+    return QUrl(QStringLiteral("sy-p5://sketch/index.html?rev=%1").arg(m_sketchRevision));
+}
+
+void P5SketchModule::onStageHung()
+{
+    const auto pid = m_stage->page()->renderProcessPid();
+    if (pid <= 0) {
+        m_stage->view()->load(stagePageUrl());
+        return;
+    }
+
+    // the only way out of an endless loop is to end the process
+    logWarning(QStringLiteral("The sketch does not respond, it is ended to load the new one."));
+    m_stageKillPending = true;
+    ::kill(static_cast<pid_t>(pid), SIGKILL);
 }
 
 void P5SketchModule::playSketch()
@@ -544,6 +587,7 @@ void P5SketchModule::stopSketch()
         logWarning(QStringLiteral("The sketch can not be stopped while a run is being prepared or active."));
         return;
     }
+    m_stageWatchdog.stop(); // don't load a sketch we are still waiting for
     m_stage->page()->runJavaScript(QStringLiteral("window.syntalos?._stop();"));
     m_stageState = StageState::BLANK;
 }
