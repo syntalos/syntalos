@@ -279,13 +279,24 @@
 
   // with {time: true}, a table row gets the time of the master clock as its first cell
   function send(portId, value, { time = false } = {}) {
-    if (findPort(portId, 'out')) bridge?.send(portId, value, time);
-    else usageError(`syntalos.send(): '${portId}' is not an output port. Ports are set up in the Studio.`);
+    const port = findPort(portId, 'out');
+    if (!port)
+      usageError(`syntalos.send(): '${portId}' is not an output port. Ports are set up in the Studio.`);
+    else if (port.type === 'Frame')
+      usageError(`syntalos.send(): '${portId}' is for video frames, they are sent with syntalos.sendCanvas().`);
+    else if (time && port.type !== 'TableRow')
+      usageError(`syntalos.send(): only table rows can get the time added, '${portId}' is for ${port.type} data.`);
+    else
+      bridge?.send(portId, value, time);
+  }
+
+  function isTableOutput(portId) {
+    return findPort(portId, 'out')?.type === 'TableRow';
   }
 
   // short for a table row with the time, a name and whatever else is given
   function event(portId, name, ...values) {
-    if (findPort(portId, 'out', false)) send(portId, [name, ...values], { time: true });
+    if (isTableOutput(portId)) send(portId, [name, ...values], { time: true });
     else usageError(`syntalos.event(): '${portId}' is not an output port for table rows. `
       + "The port comes first, like syntalos.event('events', 'lick', 3).");
   }
@@ -293,7 +304,7 @@
   // the column names of a table output, for whatever receives or records its rows
   function setColumns(portId, names) {
     if (!Array.isArray(names)) usageError('syntalos.setColumns(): the column names have to be an array.');
-    else if (findPort(portId, 'out', false)) bridge?.setColumns(REVISION, portId, names.map(String));
+    else if (isTableOutput(portId)) bridge?.setColumns(REVISION, portId, names.map(String));
     else usageError(`syntalos.setColumns(): '${portId}' is not an output port for table rows.`);
   }
 
@@ -393,6 +404,21 @@
 
   // ---- public API ---------------------------------------------------------
 
+  function addRunHandler(handlers, what, handler) {
+    if (typeof handler === 'function') handlers.push(handler);
+    else usageError(`syntalos.${what}(): the argument has to be a function.`);
+  }
+
+  // A wrong port is only reported once, this is usually asked for in every draw().
+  const wrongFramePorts = new Set();
+  function latestFrame(what, portId) {
+    if (!findPort(portId, 'in', true) && !wrongFramePorts.has(portId)) {
+      wrongFramePorts.add(portId);
+      usageError(`syntalos.${what}(): '${portId}' is not a Frame input port. Ports are set up in the Studio.`);
+    }
+    return latestFrames.get(portId);
+  }
+
   Object.defineProperty(window, 'syntalos', {
     value: {
       get ports() { return ports.slice(); },
@@ -404,11 +430,11 @@
       },
       onData(portId, handler) { addHandler(dataHandlers, 'onData', portId, false, handler); },
       onFrame(portId, handler) { addHandler(frameHandlers, 'onFrame', portId, true, handler); },
-      frame(portId) { return latestFrames.get(portId)?.image ?? null; },
-      frameMeta(portId) { return latestFrames.get(portId)?.meta ?? null; },
+      frame(portId) { return latestFrame('frame', portId)?.image ?? null; },
+      frameMeta(portId) { return latestFrame('frameMeta', portId)?.meta ?? null; },
       metadata,
-      onStart(handler) { startHandlers.push(handler); },
-      onStop(handler) { stopHandlers.push(handler); },
+      onStart(handler) { addRunHandler(startHandlers, 'onStart', handler); },
+      onStop(handler) { addRunHandler(stopHandlers, 'onStop', handler); },
       send,
       event,
       setColumns,
