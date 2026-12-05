@@ -23,6 +23,7 @@
 #include <QScreen>
 #include <QShortcut>
 #include <QWindow>
+#include <QWindowStateChangeEvent>
 
 using namespace Syntalos::P5;
 
@@ -103,8 +104,11 @@ void StageWindow::changeEvent(QEvent *event)
 {
     WebWindow::changeEvent(event);
     if (event->type() == QEvent::WindowStateChange) {
-        // after leaving fullscreen, the window would keep the size of the screen
-        fitToCanvas();
+        // After leaving fullscreen, the window would keep the size of the screen. Other changes,
+        // like a restore after minimizing, keep the size the user may have picked.
+        const auto oldState = static_cast<QWindowStateChangeEvent *>(event)->oldState();
+        if (oldState.testFlag(Qt::WindowFullScreen) && !isFullScreen())
+            fitToCanvas();
         m_leaveFullscreen->setEnabled(isFullScreen());
         Q_EMIT fullscreenChanged(isFullScreen());
     }
