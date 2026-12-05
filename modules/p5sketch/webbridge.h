@@ -100,7 +100,7 @@ class StudioBridge : public QObject
     Q_PROPERTY(QVariantMap options READ options NOTIFY optionsChanged)
     Q_PROPERTY(QString sketchFilesPath READ sketchFilesPath NOTIFY optionsChanged)
     Q_PROPERTY(QString mediaAccess READ mediaAccess NOTIFY optionsChanged)
-    Q_PROPERTY(bool portsEditable READ portsEditable NOTIFY stateChanged)
+    Q_PROPERTY(bool runActive READ runActive NOTIFY stateChanged)
     Q_PROPERTY(QString moduleState READ moduleState NOTIFY stateChanged)
     Q_PROPERTY(QString assetsStatus READ assetsStatus NOTIFY assetsStatusChanged)
     Q_PROPERTY(QStringList inputTypes READ inputTypes CONSTANT)
@@ -116,7 +116,7 @@ public:
     QVariantMap options() const;
     QString sketchFilesPath() const;
     QString mediaAccess() const;
-    bool portsEditable() const;
+    bool runActive() const;
     QString moduleState() const;
     QString assetsStatus() const;
     QStringList inputTypes() const;

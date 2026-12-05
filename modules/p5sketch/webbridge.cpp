@@ -155,9 +155,9 @@ QString StudioBridge::mediaAccess() const
     return mediaAccessName(m_mod->mediaAccess());
 }
 
-bool StudioBridge::portsEditable() const
+bool StudioBridge::runActive() const
 {
-    return m_mod->portsEditable();
+    return m_mod->runActive();
 }
 
 QString StudioBridge::moduleState() const

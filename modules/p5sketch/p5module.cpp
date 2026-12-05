@@ -177,10 +177,10 @@ void P5SketchModule::setSketch(const QString &source)
     m_settings.sketch = source;
 }
 
-bool P5SketchModule::portsEditable() const
+bool P5SketchModule::runActive() const
 {
     const auto s = state();
-    return s == ModuleState::IDLE || s == ModuleState::ERROR || s == ModuleState::INITIALIZING;
+    return s != ModuleState::IDLE && s != ModuleState::ERROR && s != ModuleState::INITIALIZING;
 }
 
 P5SketchModule::Port *P5SketchModule::findPort(const QString &id)
@@ -227,7 +227,7 @@ std::expected<void, QString> P5SketchModule::applyPorts(const QList<PortDef> &po
 {
     if (const auto valid = SketchSettings::validatePorts(ports); !valid)
         return valid;
-    if (!portsEditable())
+    if (runActive())
         return std::unexpected(QStringLiteral("Ports can not be changed while a run is being prepared or active."));
 
     // Drop the ports that are gone or changed direction or type, the others keep their connections.
@@ -524,8 +524,8 @@ void P5SketchModule::stopSketch()
 {
     if (!m_stage)
         return;
-    if (state() == ModuleState::RUNNING) {
-        logWarning(QStringLiteral("The sketch can not be stopped while a run is active."));
+    if (runActive()) {
+        logWarning(QStringLiteral("The sketch can not be stopped while a run is being prepared or active."));
         return;
     }
     m_stage->page()->runJavaScript(QStringLiteral("window.syntalos?._stop();"));

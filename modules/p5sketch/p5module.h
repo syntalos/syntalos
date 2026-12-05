@@ -81,7 +81,14 @@ public:
      * @brief Replace the ports of the module. Ports that stay keep their connections.
      */
     std::expected<void, QString> applyPorts(const QList<PortDef> &ports);
-    bool portsEditable() const;
+
+    /**
+     * @brief Whether a run is being prepared or active.
+     *
+     * The sketch must keep running then (it may still be edited and reloaded), and the ports
+     * must stay as they are.
+     */
+    bool runActive() const;
 
     /**
      * @brief Load the current sketch into the Stage and show it.

@@ -85,7 +85,7 @@
   function showPorts(ports) {
     $('#ports-table tbody').replaceChildren();
     ports.forEach(addPortRow);
-    updatePortsEditable();
+    updateRunControls();
   }
 
   function editedPorts() {
@@ -121,9 +121,11 @@
     studio.setPortEditsPending(pending);
   }
 
-  function updatePortsEditable() {
+  // the ports and the sketch must stay as they are while a run is being prepared or active
+  function updateRunControls() {
     for (const control of document.querySelectorAll('#ports input, #ports select, #ports button'))
-      control.disabled = !studio.portsEditable;
+      control.disabled = studio.runActive;
+    $('#btn-stop').disabled = studio.runActive;
   }
 
   // ---- options ------------------------------------------------------------
@@ -186,7 +188,7 @@
     const state = studio.moduleState;
     $('#status-state').textContent = STATE_LABELS[state] ?? state;
     $('#status-state').className = `pill ${state === 'running' ? 'ok' : state === 'error' ? 'bad' : ''}`;
-    updatePortsEditable();
+    updateRunControls();
   }
 
   function showAssetsStatus() {
