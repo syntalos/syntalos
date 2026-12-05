@@ -43,15 +43,6 @@ struct PortDef {
 };
 
 /**
- * @brief Whether a sketch may use the camera and microphone of the computer.
- */
-enum class MediaAccess {
-    ASK,
-    ALLOWED,
-    DENIED,
-};
-
-/**
  * @brief Options that control how the sketch is displayed and connected.
  */
 struct SketchOptions {
@@ -60,7 +51,6 @@ struct SketchOptions {
     QString fullscreenScreen; /// QScreen::name(), empty = primary screen
     bool scaleToFit{false};   /// scale the canvas to fill the Stage instead of showing it pixel by pixel
     QString filesDir{QStringLiteral("sketch-files")}; /// directory for files of the sketch, relative to the project
-    MediaAccess mediaAccess{MediaAccess::ASK};
     bool captureEnabled{false};
     QString capturePort{QStringLiteral("canvas")};
     int captureFps{30};

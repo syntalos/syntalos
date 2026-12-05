@@ -28,6 +28,7 @@
 #include <opencv2/core.hpp>
 #include <syntalos-mlink>
 
+#include "mediaaccess.h"
 #include "sketchsettings.h"
 
 class QDeadlineTimer;
@@ -104,6 +105,12 @@ public:
     QString sketchFilesPath() const;
     void openSketchFiles();
 
+    /**
+     * @brief Whether the sketch may use camera and microphone, which the user decides for each project folder.
+     */
+    MediaAccess mediaAccess() const;
+    void setMediaAccess(MediaAccess access);
+
     // data sent by the sketch
     void sendFromSketch(const QString &portId, const QVariant &value, bool withTime);
     void setColumnsFromSketch(int revision, const QString &portId, const QStringList &columns);
@@ -171,6 +178,7 @@ private:
     void ensureStudio();
     void ensureStage();
     void updateWindowTitles();
+    void setProjectDir(const fs::path &dir);
     void updateSketchFilesDir();
     void loadSketch();
     void raiseSketchError(const QString &message);
@@ -189,6 +197,7 @@ private:
     SyntalosLink *m_link;
     QString m_moduleDir;
     QString m_projectDir;
+    MediaAccess m_unsavedMediaAccess{MediaAccess::ASK}; /// used while the project has no directory
     SketchSettings m_settings;
     /// same order as m_settings.ports, the position is the port's address on the frame socket
     std::vector<Port> m_ports;

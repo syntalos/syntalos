@@ -317,6 +317,34 @@ QString P5SketchModule::sketchFilesPath() const
     return QDir(m_projectDir).filePath(m_settings.options.filesDir);
 }
 
+MediaAccess P5SketchModule::mediaAccess() const
+{
+    // not cached, another sketch module of the project may have changed it
+    return m_projectDir.isEmpty() ? m_unsavedMediaAccess : savedMediaAccess(m_projectDir);
+}
+
+void P5SketchModule::setMediaAccess(MediaAccess access)
+{
+    if (m_projectDir.isEmpty())
+        m_unsavedMediaAccess = access;
+    else
+        saveMediaAccess(m_projectDir, access);
+    Q_EMIT m_studioBridge->optionsChanged();
+}
+
+void P5SketchModule::setProjectDir(const fs::path &dir)
+{
+    const auto previous = std::exchange(m_projectDir, QString::fromStdString(dir.string()));
+
+    // keep the answer given before the project was saved, unless its folder already has one
+    const bool decidedBefore = previous.isEmpty() && m_unsavedMediaAccess != MediaAccess::ASK;
+    if (decidedBefore && !m_projectDir.isEmpty() && savedMediaAccess(m_projectDir) == MediaAccess::ASK)
+        saveMediaAccess(m_projectDir, m_unsavedMediaAccess);
+
+    updateSketchFilesDir();
+    Q_EMIT m_studioBridge->optionsChanged();
+}
+
 void P5SketchModule::updateSketchFilesDir()
 {
     if (m_schemeHandler)
@@ -625,7 +653,7 @@ void P5SketchModule::onMediaPermissionRequested(QWebEnginePermission permission)
         return;
     }
 
-    switch (m_settings.options.mediaAccess) {
+    switch (mediaAccess()) {
     case MediaAccess::ALLOWED:
         permission.grant();
         return;
@@ -649,7 +677,8 @@ void P5SketchModule::onMediaPermissionRequested(QWebEnginePermission permission)
         QStringLiteral("Camera and microphone"),
         QStringLiteral(
             "The sketch wants to use the camera or microphone of this computer.\n\n"
-            "Allow this? The answer is saved with the project and can be changed in the options of the Studio."),
+            "Allow this? The answer is remembered for the projects in this folder and can be changed in "
+            "the options of the Studio."),
         QMessageBox::Yes | QMessageBox::No,
         m_stage);
     box->setAttribute(Qt::WA_DeleteOnClose);
@@ -662,9 +691,7 @@ void P5SketchModule::onMediaPermissionRequested(QWebEnginePermission permission)
                 request.deny();
         }
 
-        auto options = m_settings.options;
-        options.mediaAccess = allowed ? MediaAccess::ALLOWED : MediaAccess::DENIED;
-        setOptions(options);
+        setMediaAccess(allowed ? MediaAccess::ALLOWED : MediaAccess::DENIED);
     });
     box->open();
 }
@@ -828,9 +855,7 @@ void P5SketchModule::shutdown()
 
 void P5SketchModule::saveSettings(ByteVector &settings, const fs::path &baseDir)
 {
-    m_projectDir = QString::fromStdString(baseDir.string());
-    updateSketchFilesDir();
-    Q_EMIT m_studioBridge->optionsChanged();
+    setProjectDir(baseDir);
 
     const auto json = m_settings.toJson();
     const auto bytes = std::as_bytes(std::span(json.constData(), static_cast<size_t>(json.size())));
@@ -839,11 +864,9 @@ void P5SketchModule::saveSettings(ByteVector &settings, const fs::path &baseDir)
 
 bool P5SketchModule::loadSettings(const ByteVector &settings, const fs::path &baseDir)
 {
-    m_projectDir = QString::fromStdString(baseDir.string());
-    if (settings.empty()) {
-        updateSketchFilesDir();
+    setProjectDir(baseDir);
+    if (settings.empty())
         return true;
-    }
 
     const auto loaded = SketchSettings::fromJson(
         QByteArray::fromRawData(

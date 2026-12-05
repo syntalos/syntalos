@@ -139,7 +139,6 @@
     fullscreen_screen: '#opt-screen',
     scale_to_fit: '#opt-scale-to-fit',
     files_dir: '#opt-files-dir',
-    media_access: '#opt-media-access',
   };
 
   function controlValue(control) {
@@ -165,9 +164,10 @@
     for (const [name, selector] of Object.entries(OPTION_CONTROLS)) {
       const control = $(selector);
       if (control.type === 'checkbox') control.checked = options[name];
-      else if (control.tagName !== 'SELECT' || name === 'media_access') control.value = options[name];
+      else if (control.tagName !== 'SELECT') control.value = options[name];
     }
     $('#canvas-size').textContent = options.canvas_size.join(' × ');
+    $('#opt-media-access').value = studio.mediaAccess;
     $('#files-path').textContent = studio.sketchFilesPath || 'Save the project to get a folder for the files of the sketch.';
   }
 
@@ -220,6 +220,8 @@
     for (const [name, selector] of Object.entries(OPTION_CONTROLS))
       $(selector).addEventListener('change', (ev) => studio.setOptions({ [name]: controlValue(ev.target) }));
     $('#opt-auto-refresh').addEventListener('change', () => clearTimeout(autoRefreshTimer));
+    // media access is a per-user setting, not stored in the project
+    $('#opt-media-access').addEventListener('change', (ev) => studio.setMediaAccess(ev.target.value));
 
     document.addEventListener('keydown', (ev) => {
       if (ev.ctrlKey && ev.key === 'Enter') {

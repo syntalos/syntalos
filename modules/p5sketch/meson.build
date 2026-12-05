@@ -7,6 +7,7 @@ qt_webengine_dep = dependency('qt6', version: '>=6.8', modules: ['WebEngineWidge
 p5sketch_hdr = [
     'p5module.h',
     'sketchsettings.h',
+    'mediaaccess.h',
     'webbridge.h',
     'dataconvert.h',
     'framesocket.h',
@@ -21,6 +22,7 @@ p5sketch_src = [
     'main.cpp',
     'p5module.cpp',
     'sketchsettings.cpp',
+    'mediaaccess.cpp',
     'webbridge.cpp',
     'dataconvert.cpp',
     'framesocket.cpp',

@@ -139,6 +139,11 @@ QString StudioBridge::sketchFilesPath() const
     return m_mod->sketchFilesPath();
 }
 
+QString StudioBridge::mediaAccess() const
+{
+    return mediaAccessName(m_mod->mediaAccess());
+}
+
 bool StudioBridge::portsEditable() const
 {
     return m_mod->portsEditable();
@@ -238,6 +243,11 @@ void StudioBridge::setPortEditsPending(bool pending)
 void StudioBridge::setOptions(const QVariantMap &options)
 {
     m_mod->setOptions(SketchSettings::optionsFromVariant(options, m_mod->settings().options));
+}
+
+void StudioBridge::setMediaAccess(const QString &access)
+{
+    m_mod->setMediaAccess(mediaAccessFromName(access));
 }
 
 void StudioBridge::downloadAssets()

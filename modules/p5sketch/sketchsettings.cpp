@@ -161,13 +161,6 @@ std::expected<QList<PortDef>, QString> SketchSettings::portsFromVariant(const QV
     return ports;
 }
 
-using MediaAccessName = std::pair<MediaAccess, QLatin1StringView>;
-static constexpr MediaAccessName MEDIA_ACCESS_NAMES[] = {
-    {MediaAccess::ASK,     "ask"_L1    },
-    {MediaAccess::ALLOWED, "allowed"_L1},
-    {MediaAccess::DENIED,  "denied"_L1 },
-};
-
 /**
  * Read an option from the map, if it has the key.
  */
@@ -181,14 +174,12 @@ static void readOption(const QVariantMap &m, const QString &key, T &field)
 
 QVariantMap SketchSettings::optionsToVariant(const SketchOptions &o)
 {
-    const auto mediaAccess = std::ranges::find(MEDIA_ACCESS_NAMES, o.mediaAccess, &MediaAccessName::first);
     return QVariantMap{
         {QStringLiteral("auto_refresh"),      o.autoRefresh                                            },
         {QStringLiteral("fullscreen"),        o.fullscreen                                             },
         {QStringLiteral("fullscreen_screen"), o.fullscreenScreen                                       },
         {QStringLiteral("scale_to_fit"),      o.scaleToFit                                             },
         {QStringLiteral("files_dir"),         o.filesDir                                               },
-        {QStringLiteral("media_access"),      QString(mediaAccess->second)                             },
         {QStringLiteral("capture_enabled"),   o.captureEnabled                                         },
         {QStringLiteral("capture_port"),      o.capturePort                                            },
         {QStringLiteral("capture_fps"),       o.captureFps                                             },
@@ -222,13 +213,6 @@ SketchOptions SketchSettings::optionsFromVariant(const QVariantMap &m, const Ske
                                && !filesDir.startsWith("../"_L1) && QDir::isRelativePath(filesDir);
     if (insideProject)
         o.filesDir = filesDir;
-
-    const auto mediaAccess = std::ranges::find(
-        MEDIA_ACCESS_NAMES,
-        m.value(QStringLiteral("media_access")).toString(),
-        &MediaAccessName::second);
-    if (mediaAccess != std::end(MEDIA_ACCESS_NAMES))
-        o.mediaAccess = mediaAccess->first;
 
     const auto size = m.value(QStringLiteral("canvas_size")).toList();
     if (size.size() == 2 && size[0].toInt() > 0 && size[1].toInt() > 0)

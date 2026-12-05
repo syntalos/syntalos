@@ -23,6 +23,7 @@
 #include "dataconvert.h"
 #include "frameconvert.h"
 #include "framesocket-proto.h"
+#include "mediaaccess.h"
 #include "sketchsettings.h"
 
 using namespace Syntalos;
@@ -268,6 +269,29 @@ private slots:
         QCOMPARE(withDir(QString()), base.filesDir);
         QCOMPARE(withDir(QStringLiteral(".")), base.filesDir);
         QCOMPARE(withDir(QStringLiteral("a/..")), base.filesDir);
+    }
+
+    void mediaAccessIsKeptPerProject()
+    {
+        // don't touch the settings of the user running the test
+        QTemporaryDir configDir;
+        QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, configDir.path());
+        QCoreApplication::setOrganizationName(QStringLiteral("Syntalos"));
+        QCoreApplication::setApplicationName(QStringLiteral("test-p5sketch"));
+
+        const auto project = QStringLiteral("/data/projects/My Maze");
+        QCOMPARE(savedMediaAccess(project), MediaAccess::ASK);
+
+        saveMediaAccess(project, MediaAccess::ALLOWED);
+        QCOMPARE(savedMediaAccess(project), MediaAccess::ALLOWED);
+        QCOMPARE(savedMediaAccess(project + QStringLiteral("/")), MediaAccess::ALLOWED);
+        QCOMPARE(savedMediaAccess(QStringLiteral("/data/projects")), MediaAccess::ASK);
+        QCOMPARE(savedMediaAccess(QStringLiteral("/data/projects/My Maze 2")), MediaAccess::ASK);
+
+        saveMediaAccess(project, MediaAccess::DENIED);
+        QCOMPARE(savedMediaAccess(project), MediaAccess::DENIED);
+        saveMediaAccess(project, MediaAccess::ASK);
+        QCOMPARE(savedMediaAccess(project), MediaAccess::ASK);
     }
 
     void dataForSketch()

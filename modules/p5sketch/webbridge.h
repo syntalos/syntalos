@@ -89,6 +89,7 @@ class StudioBridge : public QObject
     Q_PROPERTY(QVariantList ports READ ports NOTIFY portsChanged)
     Q_PROPERTY(QVariantMap options READ options NOTIFY optionsChanged)
     Q_PROPERTY(QString sketchFilesPath READ sketchFilesPath NOTIFY optionsChanged)
+    Q_PROPERTY(QString mediaAccess READ mediaAccess NOTIFY optionsChanged)
     Q_PROPERTY(bool portsEditable READ portsEditable NOTIFY stateChanged)
     Q_PROPERTY(QString moduleState READ moduleState NOTIFY stateChanged)
     Q_PROPERTY(QString assetsStatus READ assetsStatus NOTIFY assetsStatusChanged)
@@ -104,6 +105,7 @@ public:
     QVariantList ports() const;
     QVariantMap options() const;
     QString sketchFilesPath() const;
+    QString mediaAccess() const;
     bool portsEditable() const;
     QString moduleState() const;
     QString assetsStatus() const;
@@ -131,6 +133,7 @@ public slots:
     QString applyPorts(const QVariantList &ports);
     void setPortEditsPending(bool pending);
     void setOptions(const QVariantMap &options);
+    void setMediaAccess(const QString &access);
     void downloadAssets();
     void showStage();
     void setStageFullscreen(bool fullscreen);
