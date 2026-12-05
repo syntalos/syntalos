@@ -73,7 +73,7 @@ label.check { display: flex; align-items: center; gap: 6px; }
 .hint { color: var(--fg-dim); font-size: 12px; margin: 4px 0 8px; }
 .hint code { color: var(--accent-2); }
 .row { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
-.error { color: var(--error); margin-top: 6px; white-space: pre-wrap; }
+#ports-error { color: var(--error); margin-top: 6px; white-space: pre-wrap; }
 
 #ports-table { width: 100%; border-collapse: collapse; }
 #ports-table th { text-align: left; color: var(--fg-dim); font-weight: normal; font-size: 12px; padding: 2px 3px; }
