@@ -729,9 +729,16 @@ std::expected<void, QString> P5SketchModule::loadSketchForRun(const QDeadlineTim
         return std::unexpected(
             QStringLiteral("The canvas is to be recorded as video, but no port is selected for it in the Studio."));
 
-    // show the Stage as it will be during the run, the sketch may size its canvas to the window
-    if (!m_stage->isVisible() || m_stage->isFullScreen() != o.fullscreen)
+    // Show the Stage as it will be during the run, the sketch may size its canvas to the window.
+    // A minimized window counts as visible, but its page is not drawn, so it is restored with
+    // the size the user gave it.
+    if (!m_stage->isVisible() || m_stage->isFullScreen() != o.fullscreen) {
         m_stage->showOnScreen(o.fullscreen, o.fullscreenScreen);
+    } else if (m_stage->isMinimized()) {
+        m_stage->setWindowState(m_stage->windowState() & ~Qt::WindowMinimized);
+        m_stage->raise();
+        m_stage->activateWindow();
+    }
 
     // every run starts with a freshly loaded sketch
     loadSketch();
