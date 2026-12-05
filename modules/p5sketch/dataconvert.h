@@ -47,6 +47,13 @@ struct SketchData {
  */
 std::optional<SketchData> toSketchData(BaseDataType &data);
 
+/**
+ * @brief Convert the metadata of a port into its JavaScript form.
+ *
+ * Keys and values stay what they are in Syntalos, a size becomes {width, height}.
+ */
+QVariantMap metadataForSketch(const MetaStringMap &metadata);
+
 // Convert a value passed to syntalos.send() to the data type of an output port.
 // The error message is meant for the author of the sketch.
 std::expected<TableRow, QString> tableRowFromSketch(const QVariant &value);

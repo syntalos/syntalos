@@ -796,8 +796,6 @@ bool P5SketchModule::prepare()
     announceOutputs();
 
     for (auto &port : m_ports) {
-        port.columns.reset();
-        port.signalInfo.reset();
         port.strideWarned = false;
         port.framesSent = 0;
     }
@@ -829,6 +827,14 @@ void P5SketchModule::start()
     m_stage->setCloseBlocked(true);
     sendTimeAnchor();
     m_anchorTimer.start();
+
+    // Syntalos has sent us the metadata of all input ports by now
+    QVariantMap inputMetadata;
+    for (const auto &port : m_ports) {
+        if (port.in)
+            inputMetadata.insert(port.def.id, metadataForSketch(port.in->metadata()));
+    }
+    m_stageBridge->setInputMetadata(inputMetadata);
     m_stageBridge->setRunning(true);
 }
 
@@ -898,14 +904,6 @@ bool P5SketchModule::loadSettings(const ByteVector &settings, const fs::path &ba
     return true;
 }
 
-static QStringList tableColumns(const InputPortInfo &iport)
-{
-    QStringList columns;
-    for (const auto &v : iport.metadataValueOr<MetaArray>("table_header", {}))
-        columns.append(QString::fromStdString(v.getOr<std::string>("")));
-    return columns;
-}
-
 void P5SketchModule::onInputData(const QString &portId, BaseDataType &data)
 {
     auto *port = findPort(portId);
@@ -930,25 +928,7 @@ void P5SketchModule::onInputData(const QString &portId, BaseDataType &data)
                 .arg(converted->stride));
     }
 
-    // no time here: when something was recorded is in the data itself, if its source knows
-    QVariantMap meta;
-    if (data.typeId() == BaseDataType::TableRow) {
-        if (!port->columns)
-            port->columns = tableColumns(*port->in);
-        if (!port->columns->isEmpty())
-            meta.insert(QStringLiteral("columns"), *port->columns);
-    } else if (withSignalBlockType(data.typeId(), [](auto) {})) {
-        // the timestamps of a block are passed on as they are, this tells the sketch what they mean
-        if (!port->signalInfo)
-            port->signalInfo = QVariantMap{
-                {QStringLiteral("timeUnit"),
-                 QString::fromStdString(port->in->metadataValueOr<std::string>("time_unit",     "microseconds"))},
-                {QStringLiteral("sampleRate"), port->in->metadataValueOr<double>("sample_rate", 0)              },
-            };
-        meta.insert(*port->signalInfo);
-    }
-
-    Q_EMIT m_stageBridge->dataReceived(portId, converted->value, meta);
+    Q_EMIT m_stageBridge->dataReceived(portId, converted->value);
 }
 
 void P5SketchModule::warnAboutSketchOutput(const QString &message)

@@ -94,16 +94,17 @@
           <summary>What sketches can do</summary>
           <p class="hint">Ports are named by their ID. Times are in microseconds since the run started, unless their name says otherwise.</p>
           <dl>
-            <dt><code>syntalos.onData(port, (value, meta) =&gt; …)</code></dt>
+            <dt><code>syntalos.onData(port, (value) =&gt; …)</code></dt>
             <dd>Receive data. <code>value</code> is a table row (an array, numeric cells as numbers),
               a line reading <code>{lineId, value, timeUsec}</code>,
               a control command <code>{kind, command, durationMsec}</code> or
               a signal block <code>{timestamps, data, rows, cols, stride}</code>
               (of a large block, only every <code>stride</code>-th sample is passed on).
-              For rows, <code>meta.columns</code> has the column names. Line readings and signal blocks
-              say when they were recorded, rows and commands have no time.
-              The timestamps of a signal block are those of its source, <code>meta.timeUnit</code>
-              (like <code>'microseconds'</code> or <code>'index'</code>) and <code>meta.sampleRate</code> say what they are.</dd>
+              Line readings and signal blocks say when they were recorded, rows and commands have no time.</dd>
+            <dt><code>syntalos.metadata(port)</code></dt>
+            <dd>What the source of an input port announced for the run, once it has started: the
+              <code>table_header</code> of a table, or <code>time_unit</code> (like <code>'microseconds'</code>
+              or <code>'index'</code>) and <code>sample_rate</code> for the timestamps of signal blocks.</dd>
             <dt><code>syntalos.onFrame(port, (img, meta) =&gt; …)</code></dt>
             <dd>Receive video frames as <code>p5.Image</code>, with <code>meta</code> = <code>{index, timeUsec, width, height}</code>
               (<code>timeUsec</code> is when the frame was recorded).

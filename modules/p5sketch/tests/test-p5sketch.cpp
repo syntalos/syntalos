@@ -294,6 +294,22 @@ private slots:
         QCOMPARE(savedMediaAccess(project), MediaAccess::ASK);
     }
 
+    void metadataForSketchKeepsNames()
+    {
+        MetaStringMap metadata;
+        metadata["table_header"] = MetaArray{std::string("Time"), std::string("Value")};
+        metadata["sample_rate"] = 30000.0;
+        metadata["size"] = MetaSize(640, 480);
+        metadata["channels"] = 16;
+
+        const auto map = metadataForSketch(metadata);
+        QCOMPARE(map.value("table_header").toStringList(), (QStringList{"Time", "Value"}));
+        QCOMPARE(map.value("sample_rate").toDouble(), 30000.0);
+        QCOMPARE(map.value("size").toMap().value("width").toInt(), 640);
+        QCOMPARE(map.value("size").toMap().value("height").toInt(), 480);
+        QCOMPARE(map.value("channels").toLongLong(), 16);
+    }
+
     void dataForSketch()
     {
         TableRow row;

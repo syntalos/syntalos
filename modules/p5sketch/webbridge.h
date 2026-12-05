@@ -41,6 +41,7 @@ class StageBridge : public QObject
     Q_PROPERTY(QVariantList ports READ ports NOTIFY portsChanged)
     Q_PROPERTY(QVariantMap timeAnchor READ timeAnchor NOTIFY timeAnchorChanged)
     Q_PROPERTY(QVariantMap options READ options NOTIFY optionsChanged)
+    Q_PROPERTY(QVariantMap inputMetadata READ inputMetadata NOTIFY inputMetadataChanged)
     Q_PROPERTY(QString frameSocketUrl READ frameSocketUrl CONSTANT)
 public:
     explicit StageBridge(P5SketchModule *mod);
@@ -51,7 +52,14 @@ public:
     QVariantMap options() const;
     QString frameSocketUrl() const;
 
+    QVariantMap inputMetadata() const;
+
     void setRunning(bool running);
+
+    /**
+     * @brief Set the metadata of the input ports for this run, by port ID.
+     */
+    void setInputMetadata(const QVariantMap &metadata);
 
     /**
      * @brief Tell the page what the master clock shows right now.
@@ -71,12 +79,14 @@ signals:
     void portsChanged();
     void timeAnchorChanged(const QVariantMap &anchor);
     void optionsChanged();
-    void dataReceived(const QString &portId, const QVariant &value, const QVariantMap &meta);
+    void inputMetadataChanged();
+    void dataReceived(const QString &portId, const QVariant &value);
 
 private:
     P5SketchModule *m_mod;
     bool m_running{false};
     QVariantMap m_timeAnchor;
+    QVariantMap m_inputMetadata;
 };
 
 /**

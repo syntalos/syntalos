@@ -131,10 +131,6 @@ private:
         std::shared_ptr<InputPortInfo> in;
         std::shared_ptr<OutputPortInfo> out;
 
-        // looked up when the first item of a run arrives
-        std::optional<QStringList> columns;    /// column names of incoming rows
-        std::optional<QVariantMap> signalInfo; /// time unit and sample rate of incoming signal blocks
-
         QStringList outColumns; /// column names the sketch gave for the rows it sends
 
         bool strideWarned{false};

@@ -137,6 +137,44 @@ static SketchData fromSignalBlock(const Block &block)
     };
 }
 
+static QVariant fromMetaValue(const MetaValue &value)
+{
+    return std::visit(
+        [](const auto &v) -> QVariant {
+            using T = std::decay_t<decltype(v)>;
+            if constexpr (std::is_same_v<T, std::nullptr_t>) {
+                return {};
+            } else if constexpr (std::is_same_v<T, std::string>) {
+                return QString::fromStdString(v);
+            } else if constexpr (std::is_same_v<T, int64_t>) {
+                return static_cast<qint64>(v);
+            } else if constexpr (std::is_same_v<T, MetaSize>) {
+                return QVariantMap{
+                    {QStringLiteral("width"),  v.width },
+                    {QStringLiteral("height"), v.height},
+                };
+            } else if constexpr (std::is_same_v<T, MetaArray>) {
+                QVariantList list;
+                for (const auto &item : v)
+                    list << fromMetaValue(item);
+                return list;
+            } else if constexpr (std::is_same_v<T, MetaStringMap>) {
+                return metadataForSketch(v);
+            } else {
+                return v;
+            }
+        },
+        static_cast<const MetaValue::Base &>(value));
+}
+
+QVariantMap metadataForSketch(const MetaStringMap &metadata)
+{
+    QVariantMap map;
+    for (const auto &[key, value] : metadata)
+        map.insert(QString::fromStdString(key), fromMetaValue(value));
+    return map;
+}
+
 std::optional<SketchData> toSketchData(BaseDataType &data)
 {
     switch (data.typeId()) {

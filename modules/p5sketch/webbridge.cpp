@@ -62,6 +62,17 @@ QString StageBridge::frameSocketUrl() const
     return m_mod->frameSocket()->url().toString();
 }
 
+QVariantMap StageBridge::inputMetadata() const
+{
+    return m_inputMetadata;
+}
+
+void StageBridge::setInputMetadata(const QVariantMap &metadata)
+{
+    m_inputMetadata = metadata;
+    Q_EMIT inputMetadataChanged();
+}
+
 void StageBridge::setRunning(bool running)
 {
     if (m_running == running)

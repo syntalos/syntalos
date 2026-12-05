@@ -118,6 +118,13 @@
       (p) => p.id === id && p.direction === direction && (isFrame === undefined || (p.type === 'Frame') === isFrame));
   }
 
+  // Metadata of an input port as announced by its source, e.g. the column names of a table.
+  // It is only available once a run has started.
+  function metadata(portId) {
+    if (!findPort(portId, 'in')) usageError(`syntalos.metadata(): '${portId}' is not an input port.`);
+    return structuredClone(bridge?.inputMetadata[portId] ?? {});
+  }
+
   function addHandler(handlers, what, portId, isFrame, handler) {
     if (typeof handler !== 'function') {
       usageError(`syntalos.${what}(): the second argument has to be a function.`);
@@ -366,6 +373,7 @@
       onFrame(portId, handler) { addHandler(frameHandlers, 'onFrame', portId, true, handler); },
       frame(portId) { return latestFrames.get(portId)?.image ?? null; },
       frameMeta(portId) { return latestFrames.get(portId)?.meta ?? null; },
+      metadata,
       onStart(handler) { startHandlers.push(handler); },
       onStop(handler) { stopHandlers.push(handler); },
       send,
@@ -400,7 +408,7 @@
         setClockAnchor(bridge.timeAnchor);
         callHandlers(running ? startHandlers : stopHandlers);
       });
-      bridge.dataReceived.connect((portId, value, meta) => callHandlers(dataHandlers.get(portId), value, meta));
+      bridge.dataReceived.connect((portId, value) => callHandlers(dataHandlers.get(portId), value));
 
       connectSocket(bridge.frameSocketUrl);
       startSketch();
