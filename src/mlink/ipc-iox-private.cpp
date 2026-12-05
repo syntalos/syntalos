@@ -55,6 +55,7 @@ void initIoxSignalHandlers()
     // iceoryx2 registers its handlers once, on the first check for a termination request.
     // A process-local node creates no shared resources, and a zero wait does exactly that check.
     auto node = iox2::NodeBuilder()
+                    .config(ioxDefaultConfig())
                     .signal_handling_mode(iox2::SignalHandlingMode::HandleTerminationRequests)
                     .create<iox2::ServiceType::Local>();
     if (node.has_value())
