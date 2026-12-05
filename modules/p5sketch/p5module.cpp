@@ -772,6 +772,12 @@ std::expected<void, QString> P5SketchModule::downloadAssetsForRun(const QDeadlin
     if (m_assets->isReady())
         return {};
 
+    // a download may also fail right away, before startDownload() returns
+    QString downloadError;
+    const auto failed = connect(m_assets, &AssetManager::downloadFailed, this, [&](const QString &error) {
+        downloadError = error;
+    });
+
     // for tests and unattended setups, where nobody can confirm the download
     if (qEnvironmentVariableIsSet("SY_P5SKETCH_AUTO_DOWNLOAD")) {
         logInfo(QStringLiteral("Downloading p5.js and the editor without asking."));
@@ -782,10 +788,16 @@ std::expected<void, QString> P5SketchModule::downloadAssetsForRun(const QDeadlin
             return m_assets->status() == AssetManager::Status::DOWNLOADING;
         },
         deadline);
-    if (!m_assets->isReady())
-        return std::unexpected(QStringLiteral(
-            "p5.js has not been downloaded yet. Open the Studio (the settings of this module) to do so."));
-    return {};
+    disconnect(failed);
+
+    if (m_assets->isReady())
+        return {};
+    if (m_assets->status() == AssetManager::Status::DOWNLOADING)
+        return std::unexpected(QStringLiteral("p5.js is still being downloaded, try again once that is done."));
+    if (!downloadError.isEmpty())
+        return std::unexpected(QStringLiteral("p5.js could not be downloaded: %1").arg(downloadError));
+    return std::unexpected(
+        QStringLiteral("p5.js has not been downloaded yet. Open the Studio (the settings of this module) to do so."));
 }
 
 std::expected<void, QString> P5SketchModule::loadSketchForRun(const QDeadlineTimer &deadline)
