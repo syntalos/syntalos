@@ -58,9 +58,10 @@ void SyP5SchemeHandler::setStageFile(const QString &path, const QByteArray &cont
     m_stageFiles.insert(path, StageFile{content, mimeType});
 }
 
-void SyP5SchemeHandler::setSketchFilesDir(const QString &dir)
+void SyP5SchemeHandler::setSketchFilesDir(const QString &dir, const QString &projectDir)
 {
     m_sketchFilesDir = dir;
+    m_projectDir = projectDir;
 }
 
 void SyP5SchemeHandler::requestStarted(QWebEngineUrlRequestJob *job)
@@ -70,6 +71,7 @@ void SyP5SchemeHandler::requestStarted(QWebEngineUrlRequestJob *job)
     const auto path = url.path().mid(1);
 
     QString baseDir;
+    QString limitDir; // a directory the files have to be in, even if baseDir is a symlink
     if (host == "app"_L1) {
         baseDir = m_moduleDir;
     } else if (host == "assets"_L1) {
@@ -83,14 +85,20 @@ void SyP5SchemeHandler::requestStarted(QWebEngineUrlRequestJob *job)
             job->reply(file->mimeType, buf);
             return;
         }
+        // the project may come from someone else, its files must not lead to other places
         baseDir = m_sketchFilesDir;
+        limitDir = m_projectDir;
     }
 
     // only serve files that are below the directory of the host after resolving symlinks
+    const auto isBelow = [](const QString &path, const QString &dir) {
+        return !dir.isEmpty() && path.startsWith(dir + QLatin1Char('/'));
+    };
     const auto root = QDir(baseDir).canonicalPath();
     const auto filePath = QFileInfo(QDir(root).filePath(path)).canonicalFilePath();
-    if (baseDir.isEmpty() || root.isEmpty() || !filePath.startsWith(root + QLatin1Char('/'))
-        || !QFileInfo(filePath).isFile()) {
+    const bool allowed = !baseDir.isEmpty() && isBelow(filePath, root)
+                         && (limitDir.isEmpty() || isBelow(root, QDir(limitDir).canonicalPath()));
+    if (!allowed || !QFileInfo(filePath).isFile()) {
         SY_LOG_WARNING(logScheme, "Web resource not found: {}", url.toString().toStdString());
         job->fail(QWebEngineUrlRequestJob::UrlNotFound);
         return;

@@ -372,7 +372,7 @@ void P5SketchModule::setProjectDir(const fs::path &dir)
 void P5SketchModule::updateSketchFilesDir()
 {
     if (m_schemeHandler)
-        m_schemeHandler->setSketchFilesDir(sketchFilesPath());
+        m_schemeHandler->setSketchFilesDir(sketchFilesPath(), m_projectDir);
 }
 
 void P5SketchModule::openSketchFiles()

@@ -61,8 +61,10 @@ public:
 
     /**
      * @brief Set the directory with the files of the sketch, empty if there is none.
+     *
+     * Only files that are really in @p projectDir are served, a symbolic link can't lead out of it.
      */
-    void setSketchFilesDir(const QString &dir);
+    void setSketchFilesDir(const QString &dir, const QString &projectDir);
 
     void requestStarted(QWebEngineUrlRequestJob *job) override;
 
@@ -74,6 +76,7 @@ private:
 
     QString m_moduleDir;
     QString m_sketchFilesDir;
+    QString m_projectDir;
     QHash<QString, StageFile> m_stageFiles;
 };
 
