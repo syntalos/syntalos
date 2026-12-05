@@ -405,12 +405,6 @@
     document.head.appendChild(script);
   }
 
-  function stopSketch() {
-    sketch?.remove();
-    sketch = null;
-    document.body.replaceChildren();
-  }
-
   // ---- public API ---------------------------------------------------------
 
   function addRunHandler(handlers, what, handler) {
@@ -449,7 +443,6 @@
       setColumns,
       sendCanvas,
       log(...args) { if (bridge) logToStudio('info', args); },
-      _stop: stopSketch,
     },
   });
 

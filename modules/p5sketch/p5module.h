@@ -204,6 +204,7 @@ private:
     void connectStagePage();
     void loadSketch();
     QUrl stagePageUrl() const;
+    void showStagePage(const QUrl &url);
     void onStageHung();
     void raiseSketchError(const QString &message);
     void rejectSketchOutput(const QString &message);
@@ -247,6 +248,7 @@ private:
 
     QTimer m_anchorTimer;
     QTimer m_stageWatchdog;                          /// runs while we wait for the Stage page to answer
+    QUrl m_stageNextUrl;                             /// what the Stage shows once its current page has answered
     bool m_stageKillPending{false};                  /// we ended the renderer of the Stage, it did not crash
     bool m_stageNeedsNewPage{false};                 /// the camera and microphone answers of its page are outdated
     ModuleState m_studioState{ModuleState::UNKNOWN}; /// the state the Studio was told about
