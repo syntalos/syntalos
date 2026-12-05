@@ -8,6 +8,8 @@ expected_exit_code = 0
 expected_stdout_contains = [
     "Module start order: Devel: DataSource ⇢ p5.js Sketch ⇢ Events Table ⇢ Video Recorder",
     "p5sketch: info: sketch ready (",
+    # the sketch also fails the run if data, frames or metadata are not passed on as they should be
+    "p5sketch: info: smoke test: frames reach the sketch",
 ]
 expected_stdout_not_contains = [
     "p5sketch: error:",
