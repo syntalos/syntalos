@@ -128,7 +128,9 @@ static SketchData fromSignalBlock(const Block &block)
         QVariantMap{
                     {QStringLiteral("timestamps"), timestamps},
                     {QStringLiteral("data"), samples},
-                    {QStringLiteral("channels"), cols},
+                    {QStringLiteral("length"), samples.size()},
+                    {QStringLiteral("rows"), samples.size()},
+                    {QStringLiteral("cols"), cols},
                     {QStringLiteral("stride"), stride},
                     },
         stride

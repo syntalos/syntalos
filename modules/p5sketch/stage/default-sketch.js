@@ -5,7 +5,7 @@
 //   syntalos.onData('rows-in', (row) => ...)           do something whenever a table row arrives
 //   syntalos.send('events', ['hello', 42])             send a table row
 //   syntalos.event('events', 'circle-turned')          record that something happened, and when
-//   syntalos.time()                                    microseconds since the run started
+//   syntalos.timeSinceStartMsec()                      milliseconds since the run started
 //   syntalos.isRunning                                 true while a run is active
 //
 // 'frames-in', 'rows-in' and 'events' are ports, they are set up in the panel on the right.
@@ -46,7 +46,7 @@ function draw() {
   }
 
   fill(255);
-  text(syntalos.isRunning ? `run active: ${(syntalos.time() / 1e6).toFixed(1)} s` : 'no run active', 12, 24);
+  text(syntalos.isRunning ? `run active: ${(syntalos.timeSinceStartMsec() / 1000).toFixed(1)} s` : 'no run active', 12, 24);
   if (lastRow) {
     text(`last row: ${lastRow.join(' | ')}`, 12, 46);
   }

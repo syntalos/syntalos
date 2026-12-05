@@ -98,7 +98,7 @@
             <dd>Receive data. <code>value</code> is a table row (an array, numeric cells as numbers),
               a line reading <code>{lineId, value, timeUsec}</code>,
               a control command <code>{kind, command, durationMsec}</code> or
-              a signal block <code>{timestamps, data, channels, stride}</code>
+              a signal block <code>{timestamps, data, rows, cols, stride}</code>
               (of a large block, only every <code>stride</code>-th sample is passed on).
               For rows, <code>meta.columns</code> has the column names. Line readings and signal blocks
               say when they were recorded, rows and commands have no time.
@@ -118,7 +118,7 @@
               <code>writeDigitalPulse</code>, <code>writeAnalogPulse</code>, <code>custom</code>).</dd>
             <dt><code>syntalos.send(port, row, {time: true})</code></dt>
             <dd>Send a table row with the time as its first cell. Syntalos adds the time when the row arrives,
-              which is more exact than <code>syntalos.time()</code>.</dd>
+              which is more exact than <code>syntalos.timeSinceStartUsec()</code>.</dd>
             <dt><code>syntalos.event(port, name, ...values)</code></dt>
             <dd>Record that something happened: short for <code>syntalos.send(port, [name, ...values], {time: true})</code>.</dd>
             <dt><code>syntalos.setColumns(port, names)</code></dt>
@@ -126,7 +126,7 @@
               Call it in <code>setup()</code>, the names are used from the next run on.</dd>
             <dt><code>syntalos.sendCanvas(port, source)</code></dt>
             <dd>Send the canvas (or a <code>p5.Graphics</code> of the same size, if given) as a video frame. "Record the canvas as video" does this for you.</dd>
-            <dt><code>syntalos.time()</code></dt>
+            <dt><code>syntalos.timeSinceStartUsec()</code>, <code>syntalos.timeSinceStartMsec()</code></dt>
             <dd>Time since the run started, -1 if there is none. It is only good to about a millisecond.</dd>
             <dt><code>syntalos.isRunning</code>, <code>syntalos.onStart(fn)</code>, <code>syntalos.onStop(fn)</code></dt>
             <dd>Whether a run is active, and functions to call when one starts or stops.

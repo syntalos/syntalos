@@ -328,7 +328,9 @@ private slots:
         QVERIFY(data.has_value());
         QCOMPARE(data->stride, 3);
         const auto signal = data->value.toMap();
-        QCOMPARE(signal.value("channels").toInt(), 2);
+        QCOMPARE(signal.value("cols").toInt(), 2);
+        QCOMPARE(signal.value("rows").toInt(), 3334);
+        QCOMPARE(signal.value("length").toInt(), 3334);
         QCOMPARE(signal.value("data").toList().size(), 3334);
         QCOMPARE(signal.value("timestamps").toList().at(1).toDouble(), 1500.0);
 

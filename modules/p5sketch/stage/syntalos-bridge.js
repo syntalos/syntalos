@@ -357,7 +357,11 @@
     value: {
       get ports() { return ports.slice(); },
       get isRunning() { return running; },
-      time: timeUsec,
+      timeSinceStartUsec: timeUsec,
+      timeSinceStartMsec() {
+        const usec = timeUsec();
+        return usec < 0 ? -1 : Math.round(usec / 1000);
+      },
       onData(portId, handler) { addHandler(dataHandlers, 'onData', portId, false, handler); },
       onFrame(portId, handler) { addHandler(frameHandlers, 'onFrame', portId, true, handler); },
       frame(portId) { return latestFrames.get(portId)?.image ?? null; },
