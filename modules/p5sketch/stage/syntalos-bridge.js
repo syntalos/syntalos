@@ -342,7 +342,10 @@
       return;
     }
     p5.registerAddon((p5, fn, lifecycles) => {
-      lifecycles.postsetup = onSetupDone;
+      // p5 runs this hook even when setup() has thrown, the error only reaches us afterwards
+      lifecycles.postsetup = function () {
+        if (this._setupDone) onSetupDone();
+      };
       lifecycles.postdraw = onDrawDone;
     });
 

@@ -608,7 +608,7 @@ void P5SketchModule::onSketchReady(int revision, const QSize &size, const QSize 
 {
     onCanvasResized(revision, size, pixelSize);
 
-    // after an error in setup() the sketch is not ready, even if p5 carries on
+    // a sketch that has reported an error while loading stays failed
     if (!isCurrentPage(revision) || m_stageState != StageState::LOADING)
         return;
     m_stageState = StageState::LOADED;
