@@ -84,6 +84,21 @@ WebWindow::WebWindow(QWebEngineProfile *profile, QWidget *parent)
     layout->addWidget(m_view);
 }
 
+ConsolePage *WebWindow::replacePage()
+{
+    auto *old = std::exchange(m_page, new ConsolePage(m_page->profile(), this));
+    m_page->setBackgroundColor(old->backgroundColor());
+    auto *channel = old->webChannel();
+    old->setWebChannel(nullptr);
+    m_page->setWebChannel(channel);
+    m_view->setPage(m_page);
+
+    // Not deleteLater(): a nested event loop, like the one prepare() waits in, would keep the
+    // old page running, with whatever it was allowed to use.
+    delete old;
+    return m_page;
+}
+
 QWebEngineView *WebWindow::view() const
 {
     return m_view;

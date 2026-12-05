@@ -21,6 +21,7 @@
 
 #include <QElapsedTimer>
 #include <QObject>
+#include <QPointer>
 #include <QTimer>
 #include <QWebEnginePermission>
 #include <expected>
@@ -32,6 +33,7 @@
 #include "sketchsettings.h"
 
 class QDeadlineTimer;
+class QMessageBox;
 class QWebEngineProfile;
 
 namespace Syntalos::P5
@@ -123,6 +125,13 @@ public:
      * @brief Whether the sketch may use camera and microphone, which the user decides for each project folder.
      */
     MediaAccess mediaAccess() const;
+
+    /**
+     * @brief Change whether the sketch may use camera and microphone, as the user did in the Studio.
+     *
+     * The Stage only forgets an earlier answer with a new page. During a run the sketch keeps its
+     * page, the new setting applies to the next sketch that is loaded outside of a run.
+     */
     void setMediaAccess(MediaAccess access);
 
     // data sent by the sketch
@@ -190,6 +199,7 @@ private:
     void updateWindowTitles();
     void setProjectDir(const fs::path &dir);
     void updateSketchFilesDir();
+    void connectStagePage();
     void loadSketch();
     QUrl stagePageUrl() const;
     void onStageHung();
@@ -197,6 +207,7 @@ private:
     void rejectSketchOutput(const QString &message);
     void warnAboutSketchOutput(const QString &message);
     void onMediaPermissionRequested(QWebEnginePermission permission);
+    void storeMediaAccess(MediaAccess access);
 
     std::expected<Port, QString> registerPort(const PortDef &def);
     Port *findPort(const QString &id);
@@ -230,10 +241,12 @@ private:
     int m_sketchRevision{0};
     bool m_liveEdited{false}; /// reloaded since the run was prepared, its errors no longer fail the run
     QList<QWebEnginePermission> m_mediaRequests; /// waiting for the answer of the user
+    QPointer<QMessageBox> m_mediaQuestion;
 
     QTimer m_anchorTimer;
     QTimer m_stageWatchdog;                          /// runs while we wait for the Stage page to answer
     bool m_stageKillPending{false};                  /// we ended the renderer of the Stage, it did not crash
+    bool m_stageNeedsNewPage{false};                 /// the camera and microphone answers of its page are outdated
     ModuleState m_studioState{ModuleState::UNKNOWN}; /// the state the Studio was told about
     bool m_quitRequested{false};
 

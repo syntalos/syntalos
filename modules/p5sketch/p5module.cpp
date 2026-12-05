@@ -337,6 +337,18 @@ MediaAccess P5SketchModule::mediaAccess() const
 
 void P5SketchModule::setMediaAccess(MediaAccess access)
 {
+    storeMediaAccess(access);
+    if (!m_stage)
+        return;
+
+    // the page keeps the answers it was given for as long as it lives
+    m_stageNeedsNewPage = true;
+    if (!runActive() && m_stageState != StageState::BLANK)
+        loadSketch();
+}
+
+void P5SketchModule::storeMediaAccess(MediaAccess access)
+{
     if (m_projectDir.isEmpty())
         m_unsavedMediaAccess = access;
     else
@@ -449,11 +461,31 @@ void P5SketchModule::ensureStage()
     auto *channel = new QWebChannel(m_stage);
     channel->registerObject(QStringLiteral("syntalos"), m_stageBridge);
     m_stage->page()->setWebChannel(channel);
+    connectStagePage();
 
-    connect(m_stage->page(), &ConsolePage::consoleMessage, this, &P5SketchModule::appendConsole);
-    connect(m_stage->page(), &QWebEnginePage::permissionRequested, this, &P5SketchModule::onMediaPermissionRequested);
+    connect(m_stage, &StageWindow::fullscreenChanged, m_studioBridge, &StudioBridge::stageFullscreenChanged);
+    connect(m_stage, &WebWindow::closeRequested, this, [this] {
+        if (runActive()) {
+            logWarning(QStringLiteral(
+                "The Stage stays open during a run: a hidden sketch is not drawn, which "
+                "would stall it and its recording."));
+            return;
+        }
+        // a hidden sketch would go on using the camera, microphone and speakers
+        stopSketch();
+        m_stage->hide();
+    });
+
+    updateWindowTitles();
+}
+
+void P5SketchModule::connectStagePage()
+{
+    auto *page = m_stage->page();
+    connect(page, &ConsolePage::consoleMessage, this, &P5SketchModule::appendConsole);
+    connect(page, &QWebEnginePage::permissionRequested, this, &P5SketchModule::onMediaPermissionRequested);
     connect(
-        m_stage->page(),
+        page,
         &QWebEnginePage::renderProcessTerminated,
         this,
         [this](QWebEnginePage::RenderProcessTerminationStatus status, int exitCode) {
@@ -470,20 +502,6 @@ void P5SketchModule::ensureStage()
             logError(m_sketchError);
             raiseSketchError(m_sketchError);
         });
-    connect(m_stage, &StageWindow::fullscreenChanged, m_studioBridge, &StudioBridge::stageFullscreenChanged);
-    connect(m_stage, &WebWindow::closeRequested, this, [this] {
-        if (runActive()) {
-            logWarning(QStringLiteral(
-                "The Stage stays open during a run: a hidden sketch is not drawn, which "
-                "would stall it and its recording."));
-            return;
-        }
-        // a hidden sketch would go on using the camera, microphone and speakers
-        stopSketch();
-        m_stage->hide();
-    });
-
-    updateWindowTitles();
 }
 
 void P5SketchModule::updateWindowTitles()
@@ -517,6 +535,18 @@ void P5SketchModule::loadSketch()
 
     // the revision keeps the page from using a previous sketch it still has cached
     m_sketchRevision++;
+
+    // a new page asks again for camera and microphone, but not in the middle of a run
+    if (m_stageNeedsNewPage && state() != ModuleState::RUNNING) {
+        m_stageNeedsNewPage = false;
+        m_stageWatchdog.stop();
+        m_stageKillPending = false;
+        m_mediaRequests.clear();
+        if (m_mediaQuestion)
+            m_mediaQuestion->close();
+        m_stage->replacePage();
+        connectStagePage();
+    }
 
     // A sketch in an endless loop keeps its renderer from ever getting to the next page, which
     // happens easily with auto-refresh and a half-typed loop. So the page has to answer first.
@@ -753,16 +783,22 @@ void P5SketchModule::onMediaPermissionRequested(QWebEnginePermission permission)
         QMessageBox::Yes | QMessageBox::No,
         m_stage);
     box->setAttribute(Qt::WA_DeleteOnClose);
+    m_mediaQuestion = box;
     connect(box, &QMessageBox::finished, this, [this, box] {
+        // nothing to answer if the page that asked has been replaced
+        const auto requests = std::exchange(m_mediaRequests, {});
+        if (requests.isEmpty())
+            return;
+
         const bool allowed = box->clickedButton() == box->button(QMessageBox::Yes);
-        for (auto &request : std::exchange(m_mediaRequests, {})) {
+        for (auto request : requests) {
             if (allowed)
                 request.grant();
             else
                 request.deny();
         }
 
-        setMediaAccess(allowed ? MediaAccess::ALLOWED : MediaAccess::DENIED);
+        storeMediaAccess(allowed ? MediaAccess::ALLOWED : MediaAccess::DENIED);
     });
     box->open();
 }

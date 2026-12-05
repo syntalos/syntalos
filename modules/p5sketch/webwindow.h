@@ -76,6 +76,14 @@ public:
      */
     void enableEditContextMenu();
 
+    /**
+     * @brief Replace the page with a fresh one, which forgets the permissions the old one was given.
+     *
+     * The web channel and the background color carry over. The old page is deleted right away,
+     * so this must not be called from one of its signals.
+     */
+    ConsolePage *replacePage();
+
 signals:
     /**
      * @brief The user tried to close the window.
