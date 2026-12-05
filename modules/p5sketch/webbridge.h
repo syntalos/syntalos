@@ -29,12 +29,28 @@ namespace Syntalos::P5
 class P5SketchModule;
 
 /**
+ * @brief Base of the objects the pages talk to over QWebChannel.
+ *
+ * QWebChannel lets a page call deleteLater() on them by name, which slips through its own
+ * guard against that. Our bridges live as long as the module, so they refuse to be deleted.
+ */
+class PageBridge : public QObject
+{
+    Q_OBJECT
+public:
+    explicit PageBridge(QObject *parent);
+
+protected:
+    bool event(QEvent *event) override;
+};
+
+/**
  * @brief Object exposed to the Stage page (as "syntalos") via QWebChannel.
  *
  * A sketch reaches the worker only through this object: run state, master-clock
  * anchor and all port data except frames, which go through the frame socket.
  */
-class StageBridge : public QObject
+class StageBridge : public PageBridge
 {
     Q_OBJECT
     Q_PROPERTY(bool running READ isRunning NOTIFY runningChanged)
@@ -92,7 +108,7 @@ private:
 /**
  * @brief Object exposed to the Studio page (as "studio") via QWebChannel.
  */
-class StudioBridge : public QObject
+class StudioBridge : public PageBridge
 {
     Q_OBJECT
     Q_PROPERTY(QString sketch READ sketch NOTIFY sketchChanged)

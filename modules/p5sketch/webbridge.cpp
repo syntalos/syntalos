@@ -31,8 +31,20 @@
 using namespace Syntalos;
 using namespace Syntalos::P5;
 
+PageBridge::PageBridge(QObject *parent)
+    : QObject(parent)
+{
+}
+
+bool PageBridge::event(QEvent *event)
+{
+    if (event->type() == QEvent::DeferredDelete)
+        return true;
+    return QObject::event(event);
+}
+
 StageBridge::StageBridge(P5SketchModule *mod)
-    : QObject(mod),
+    : PageBridge(mod),
       m_mod(mod)
 {
 }
@@ -122,7 +134,7 @@ void StageBridge::log(const QString &level, const QString &message, int line)
 }
 
 StudioBridge::StudioBridge(P5SketchModule *mod)
-    : QObject(mod),
+    : PageBridge(mod),
       m_mod(mod)
 {
     connect(qGuiApp, &QGuiApplication::screenAdded, this, &StudioBridge::screensChanged);
