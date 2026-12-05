@@ -30,7 +30,9 @@ using namespace Syntalos::P5;
 StageWindow::StageWindow(QWebEngineProfile *profile, QWidget *parent)
     : WebWindow(profile, parent)
 {
-    setStyleSheet(QStringLiteral("background-color: black;"));
+    // only for the window itself, a style sheet also applies to the dialogs it is the parent of
+    setObjectName(QStringLiteral("p5Stage"));
+    setStyleSheet(QStringLiteral("#p5Stage { background-color: black; }"));
     resize(800, 600);
     page()->setBackgroundColor(Qt::black);
 
