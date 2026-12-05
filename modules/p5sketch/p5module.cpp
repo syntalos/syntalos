@@ -963,6 +963,7 @@ void P5SketchModule::stop()
     m_anchorTimer.stop();
     m_stageBridge->setRunning(false);
     m_frameSocket->clearPending();
+    m_sinceRunStopped.start();
 
     SyntalosLinkModule::stop();
 }
@@ -1073,7 +1074,9 @@ void P5SketchModule::sendFromSketch(const QString &portId, const QVariant &value
         return;
     }
     if (state() != ModuleState::RUNNING) {
-        warnAboutSketchOutput(QStringLiteral("syntalos.send(): data is only passed on while a run is active."));
+        // the page only learns a moment after us that the run has stopped, that's no mistake of the sketch
+        if (!m_sinceRunStopped.isValid() || m_sinceRunStopped.elapsed() > 1000)
+            warnAboutSketchOutput(QStringLiteral("syntalos.send(): data is only passed on while a run is active."));
         return;
     }
 

@@ -253,6 +253,7 @@ private:
     QSize m_canvasPixelSize;
     QSize m_runFrameSize;
     QElapsedTimer m_lastOutputWarning;
+    QElapsedTimer m_sinceRunStopped;
     bool m_captureSizeWarned{false};
 };
 
