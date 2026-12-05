@@ -21,6 +21,7 @@
   let ports = [];
   let options = {};
   let running = false;
+  let earlyData = [];       // [port ID, value] that arrived before we were told that a run has started
   let failed = false;       // the sketch has reported an error
   let clockAnchor = null;   // { masterUsec, localMsec }: what the master clock showed at a local time
 
@@ -407,8 +408,17 @@
         // timeAnchorChanged may only reach us after this, so take the new reading here
         setClockAnchor(bridge.timeAnchor);
         callHandlers(running ? startHandlers : stopHandlers);
+
+        // onStart() was called, so we can pass on what arrived early now
+        for (const [portId, value] of earlyData.splice(0)) {
+          if (running) callHandlers(dataHandlers.get(portId), value);
+        }
       });
-      bridge.dataReceived.connect((portId, value) => callHandlers(dataHandlers.get(portId), value));
+      bridge.dataReceived.connect((portId, value) => {
+        // data is only sent during a run, so if we don't know about one yet, we are about to be told
+        if (running) callHandlers(dataHandlers.get(portId), value);
+        else earlyData.push([portId, value]);
+      });
 
       connectSocket(bridge.frameSocketUrl);
       startSketch();
