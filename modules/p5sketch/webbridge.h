@@ -138,7 +138,7 @@ public:
 public slots:
     void setSketch(const QString &source);
     void play();
-    void refresh();
+    void autoRefresh();
     void stopSketch();
     QString applyPorts(const QVariantList &ports);
     void setPortEditsPending(bool pending);

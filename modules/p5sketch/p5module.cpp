@@ -529,6 +529,13 @@ void P5SketchModule::refreshSketch()
     m_liveEdited = true;
 }
 
+void P5SketchModule::autoRefreshSketch()
+{
+    if (m_stageState == StageState::BLANK || !m_stage || !m_stage->isVisible())
+        return;
+    refreshSketch();
+}
+
 void P5SketchModule::stopSketch()
 {
     if (!m_stage)

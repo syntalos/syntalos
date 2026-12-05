@@ -102,6 +102,13 @@ public:
      * stop the run.
      */
     void refreshSketch();
+
+    /**
+     * @brief Reload the sketch after an edit, if one is shown in the Stage.
+     *
+     * A stopped sketch stays stopped, and nothing is loaded into a hidden Stage.
+     */
+    void autoRefreshSketch();
     void stopSketch();
     void showStage(bool fullscreen);
     void showStudio();

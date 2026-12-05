@@ -228,9 +228,9 @@ void StudioBridge::play()
     m_mod->playSketch();
 }
 
-void StudioBridge::refresh()
+void StudioBridge::autoRefresh()
 {
-    m_mod->refreshSketch();
+    m_mod->autoRefreshSketch();
 }
 
 void StudioBridge::stopSketch()

@@ -49,7 +49,7 @@
     studio.setSketch(editor.text);
     clearTimeout(autoRefreshTimer);
     if ($('#opt-auto-refresh').checked)
-      autoRefreshTimer = setTimeout(() => studio.refresh(), AUTO_REFRESH_DELAY_MSEC);
+      autoRefreshTimer = setTimeout(() => studio.autoRefresh(), AUTO_REFRESH_DELAY_MSEC);
   }
 
   function play() {
