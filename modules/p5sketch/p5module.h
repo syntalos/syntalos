@@ -191,7 +191,7 @@ private:
     Port *outputPort(const QString &id, BaseDataType::TypeId typeId);
     void onInputData(const QString &portId, BaseDataType &data);
     void onFrameFromSketch(uint16_t portIndex, const cv::Mat &bgr);
-    qint64 masterTimeUsec() const;
+    microseconds_t masterTimeUsec() const;
     void sendTimeAnchor();
 
     SyntalosLink *m_link;

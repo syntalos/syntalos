@@ -806,16 +806,15 @@ bool P5SketchModule::prepare()
     return true;
 }
 
-qint64 P5SketchModule::masterTimeUsec() const
+microseconds_t P5SketchModule::masterTimeUsec() const
 {
     const auto t = timer();
-    return t ? t->timeSinceStartUsec().count() : 0;
+    return t ? t->timeSinceStartUsec() : microseconds_t(0);
 }
 
 void P5SketchModule::sendTimeAnchor()
 {
-    if (const auto t = timer())
-        m_stageBridge->setTimeAnchor(static_cast<double>(t->timeSinceStartUsec().count()));
+    m_stageBridge->setTimeAnchor(static_cast<double>(masterTimeUsec().count()));
 }
 
 void P5SketchModule::start()
@@ -931,10 +930,8 @@ void P5SketchModule::onInputData(const QString &portId, BaseDataType &data)
                 .arg(converted->stride));
     }
 
-    // stamped with the master clock at arrival, just like events from the sketch
-    QVariantMap meta{
-        {QStringLiteral("timeUsec"), masterTimeUsec()}
-    };
+    // no time here: when something was recorded is in the data itself, if its source knows
+    QVariantMap meta;
     if (data.typeId() == BaseDataType::TableRow) {
         if (!port->columns)
             port->columns = tableColumns(*port->in);
@@ -997,7 +994,7 @@ void P5SketchModule::sendFromSketch(const QString &portId, const QVariant &value
         sent = tableRowFromSketch(value).transform([&](TableRow row) {
             // the master clock at arrival, the clock of the page is only an estimate
             if (withTime)
-                row.data.insert(row.data.begin(), std::to_string(masterTimeUsec()));
+                row.data.insert(row.data.begin(), std::to_string(masterTimeUsec().count()));
             submit(row);
         });
         break;
@@ -1052,6 +1049,5 @@ void P5SketchModule::onFrameFromSketch(uint16_t portIndex, const cv::Mat &bgr)
         return;
     }
 
-    const auto t = timer();
-    m_link->submitOutput(port.out, Frame(bgr, port.framesSent++, t ? t->timeSinceStartUsec() : microseconds_t(0)));
+    m_link->submitOutput(port.out, Frame(bgr, port.framesSent++, masterTimeUsec()));
 }

@@ -100,11 +100,13 @@
               a control command <code>{kind, command, durationMsec}</code> or
               a signal block <code>{timestamps, data, channels, stride}</code>
               (of a large block, only every <code>stride</code>-th sample is passed on).
-              <code>meta.timeUsec</code> is when it arrived, for rows <code>meta.columns</code> has the column names.
+              For rows, <code>meta.columns</code> has the column names. Line readings and signal blocks
+              say when they were recorded, rows and commands have no time.
               The timestamps of a signal block are those of its source, <code>meta.timeUnit</code>
               (like <code>'microseconds'</code> or <code>'index'</code>) and <code>meta.sampleRate</code> say what they are.</dd>
             <dt><code>syntalos.onFrame(port, (img, meta) =&gt; …)</code></dt>
-            <dd>Receive video frames as <code>p5.Image</code>, with <code>meta</code> = <code>{index, timeUsec, width, height}</code>.
+            <dd>Receive video frames as <code>p5.Image</code>, with <code>meta</code> = <code>{index, timeUsec, width, height}</code>
+              (<code>timeUsec</code> is when the frame was recorded).
               <code>syntalos.frame(port)</code> and <code>syntalos.frameMeta(port)</code> return the latest one.
               The image is used again for the next frame, <code>img.get()</code> makes a copy to keep.</dd>
             <dt><code>syntalos.send(port, value)</code></dt>
