@@ -94,6 +94,8 @@ AssetManager::AssetManager(const QList<WebAsset> &assets, QObject *parent)
     : QObject(parent),
       m_assets(assets)
 {
+    // from now on, a change of the status means that the files have changed
+    verifyAll();
 }
 
 QString AssetManager::assetRootDir()
@@ -146,7 +148,7 @@ void AssetManager::verifyAll()
             "Downloaded files in {} do not have the expected content.",
             assetRootDir().toStdString());
     m_status = newStatus;
-    Q_EMIT statusChanged();
+    Q_EMIT statusChanged(m_status);
 }
 
 AssetManager::Status AssetManager::status()
@@ -248,7 +250,7 @@ void AssetManager::startDownload()
     }
 
     m_status = Status::DOWNLOADING;
-    Q_EMIT statusChanged();
+    Q_EMIT statusChanged(m_status);
     downloadNext();
 }
 
@@ -313,9 +315,7 @@ void AssetManager::finishDownload(const std::expected<void, QString> &result)
 
     if (!result)
         Q_EMIT downloadFailed(result.error());
-    else if (m_status == Status::READY)
-        Q_EMIT downloadFinished();
-    else
+    else if (m_status != Status::READY)
         Q_EMIT downloadFailed(
             QStringLiteral("Syntalos does not know which files to download, its installation is incomplete."));
 }

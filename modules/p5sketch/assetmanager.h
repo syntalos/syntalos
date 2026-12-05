@@ -102,9 +102,8 @@ public:
     void startDownload();
 
 signals:
-    void statusChanged();
+    void statusChanged(Status status);
     void downloadProgress(const QString &message);
-    void downloadFinished();
     void downloadFailed(const QString &error);
 
 private:

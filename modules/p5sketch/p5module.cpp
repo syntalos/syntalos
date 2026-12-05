@@ -77,13 +77,19 @@ P5SketchModule::P5SketchModule(SyntalosLink *slink, const QString &moduleDir, QO
         logError(error);
         logInfo(m_assets->manualInstructions());
     });
-    connect(m_assets, &AssetManager::downloadFinished, this, [this] {
-        // the pages failed to load their scripts before, so they have to be loaded again
+    connect(m_assets, &AssetManager::statusChanged, this, [this](AssetManager::Status status) {
+        if (status != AssetManager::Status::READY)
+            return;
+
+        // Downloaded by us or another instance of the module, or put in place by hand. The pages
+        // failed to load their scripts before, so they have to be loaded again.
         logInfo(QStringLiteral("p5.js and the editor are available now."));
         if (m_studio)
             m_studio->view()->reload();
         if (m_stageState != StageState::BLANK)
             refreshSketch();
+        else if (m_stage && m_stage->isVisible())
+            loadSketch();
     });
 
     connect(m_frameSocket, &FrameSocketServer::frameReceived, this, &P5SketchModule::onFrameFromSketch);
