@@ -21,7 +21,10 @@
   let ports = [];
   let options = {};
   let running = false;
-  let earlyData = [];       // [port ID, value] that arrived before we were told that a run has started
+  // QWebChannel sends property changes like 'running' on a timer, but plain signals like
+  // dataReceived and the frame socket deliver at once. So the first data and frames of a run
+  // can arrive before runningChanged, and wait here (and in arrivedFrames) until then.
+  let earlyData = [];       // [port ID, value]
   let failed = false;       // the sketch has reported an error
   let clockAnchor = null;   // { masterUsec, localMsec }: what the master clock showed at a local time
 
@@ -160,7 +163,9 @@
     const height = header.getUint32(28, true);
     if (!port || buffer.byteLength !== HEADER_SIZE + width * height * 4) return;
 
-    // only the latest frame of a port is of interest, it is handed out with the next animation frame
+    // Only the latest frame of a port is of interest, it is handed out with the next animation frame.
+    // While arrivedFrames has frames, a delivery is pending: an animation frame, or runningChanged
+    // if we wait for the run to start.
     if (arrivedFrames.size === 0) requestAnimationFrame(deliverFrames);
     arrivedFrames.set(port.id, {
       pixels: new ImageData(new Uint8ClampedArray(buffer, HEADER_SIZE), width, height),
@@ -185,6 +190,9 @@
   }
 
   function deliverFrames() {
+    // just like data, frames may arrive before we know that a run has started, keep them until then
+    if (!running) return;
+
     const frames = [...arrivedFrames];
     arrivedFrames.clear();
     if (!sketch) return; // nobody to give them to, e.g. while the sketch has a syntax error
@@ -409,13 +417,18 @@
         setClockAnchor(bridge.timeAnchor);
         callHandlers(running ? startHandlers : stopHandlers);
 
-        // onStart() was called, so we can pass on what arrived early now
-        for (const [portId, value] of earlyData.splice(0)) {
-          if (running) callHandlers(dataHandlers.get(portId), value);
+        if (running) {
+          // onStart() was called, now pass on what arrived before it
+          for (const [portId, value] of earlyData.splice(0))
+            callHandlers(dataHandlers.get(portId), value);
+          deliverFrames();
+        } else {
+          earlyData.length = 0;
+          arrivedFrames.clear();
         }
       });
       bridge.dataReceived.connect((portId, value) => {
-        // data is only sent during a run, so if we don't know about one yet, we are about to be told
+        // data is only sent during a run, so if we don't know about one yet, we are about to be told (see earlyData)
         if (running) callHandlers(dataHandlers.get(portId), value);
         else earlyData.push([portId, value]);
       });
