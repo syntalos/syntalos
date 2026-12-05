@@ -407,6 +407,7 @@ void P5SketchModule::ensureStudio()
     m_studio->page()->setWebChannel(channel);
 
     connect(m_studio, &WebWindow::closeRequested, this, [this] {
+        m_studio->hide();
         if (m_studioBridge->portEditsPending())
             logWarning(QStringLiteral("The changes in the ports panel were not applied yet. Click Apply to use them."));
     });
@@ -454,10 +455,15 @@ void P5SketchModule::ensureStage()
         });
     connect(m_stage, &StageWindow::fullscreenChanged, m_studioBridge, &StudioBridge::stageFullscreenChanged);
     connect(m_stage, &WebWindow::closeRequested, this, [this] {
-        if (m_stage->isCloseBlocked())
+        if (runActive()) {
             logWarning(QStringLiteral(
                 "The Stage stays open during a run: a hidden sketch is not drawn, which "
                 "would stall it and its recording."));
+            return;
+        }
+        // a hidden sketch would go on using the camera, microphone and speakers
+        stopSketch();
+        m_stage->hide();
     });
 
     updateWindowTitles();
@@ -831,7 +837,6 @@ void P5SketchModule::start()
     }
 
     SyntalosLinkModule::start();
-    m_stage->setCloseBlocked(true);
     sendTimeAnchor();
     m_anchorTimer.start();
 
@@ -850,8 +855,6 @@ void P5SketchModule::stop()
     m_anchorTimer.stop();
     m_stageBridge->setRunning(false);
     m_frameSocket->clearPending();
-    if (m_stage)
-        m_stage->setCloseBlocked(false);
 
     SyntalosLinkModule::stop();
 }

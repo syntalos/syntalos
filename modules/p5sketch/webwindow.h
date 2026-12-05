@@ -60,7 +60,7 @@ private:
 /**
  * @brief Top-level window showing one of the module's web pages.
  *
- * The worker owns the window, closing it only hides it (unless that is blocked).
+ * The worker owns the window. Closing it is only a request, see closeRequested().
  */
 class WebWindow : public QWidget
 {
@@ -76,12 +76,11 @@ public:
      */
     void enableEditContextMenu();
 
-    bool isCloseBlocked() const;
-    void setCloseBlocked(bool blocked);
-
 signals:
     /**
      * @brief The user tried to close the window.
+     *
+     * The window stays open, whoever owns it decides whether to hide it.
      */
     void closeRequested();
 
@@ -91,7 +90,6 @@ protected:
 private:
     QWebEngineView *m_view;
     ConsolePage *m_page;
-    bool m_closeBlocked{false};
 };
 
 } // namespace Syntalos::P5

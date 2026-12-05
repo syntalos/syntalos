@@ -111,20 +111,8 @@ void WebWindow::enableEditContextMenu()
     });
 }
 
-bool WebWindow::isCloseBlocked() const
-{
-    return m_closeBlocked;
-}
-
-void WebWindow::setCloseBlocked(bool blocked)
-{
-    m_closeBlocked = blocked;
-}
-
 void WebWindow::closeEvent(QCloseEvent *event)
 {
     event->ignore();
-    if (!m_closeBlocked)
-        hide();
     Q_EMIT closeRequested();
 }
