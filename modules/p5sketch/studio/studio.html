@@ -92,7 +92,8 @@
       <section id="api-help">
         <details>
           <summary>What sketches can do</summary>
-          <p class="hint">Ports are named by their ID. Times are in microseconds since the run started, unless their name says otherwise.</p>
+          <p class="hint">Ports are named by their ID.
+            Sketches run on p5.js 2.</p>
           <dl>
             <dt><code>syntalos.onData(port, (value) =&gt; …)</code></dt>
             <dd>Receive data. <code>value</code> is a table row (an array, numeric cells as numbers),
@@ -104,7 +105,8 @@
             <dt><code>syntalos.metadata(port)</code></dt>
             <dd>What the source of an input port announced for the run, once it has started: the
               <code>table_header</code> of a table, or <code>time_unit</code> (like <code>'microseconds'</code>
-              or <code>'index'</code>) and <code>sample_rate</code> for the timestamps of signal blocks.</dd>
+              or <code>'index'</code>, milliseconds if it is missing) and <code>sample_rate</code> for the
+              timestamps of signal blocks.</dd>
             <dt><code>syntalos.onFrame(port, (img, meta) =&gt; …)</code></dt>
             <dd>Receive video frames as <code>p5.Image</code>, with <code>meta</code> = <code>{index, timeUsec, width, height}</code>
               (<code>timeUsec</code> is when the frame was recorded).
@@ -124,14 +126,18 @@
             <dd>Record that something happened: short for <code>syntalos.send(port, [name, ...values], {time: true})</code>.</dd>
             <dt><code>syntalos.setColumns(port, names)</code></dt>
             <dd>Name the columns of a table output, like <code>['Time [µs]', 'Event', 'Value']</code>.
-              Call it in <code>setup()</code>, the names are used from the next run on.</dd>
+              Call it in <code>setup()</code>, changes during a run are used from the next run on.</dd>
             <dt><code>syntalos.sendCanvas(port, source)</code></dt>
             <dd>Send the canvas (or a <code>p5.Graphics</code> of the same size, if given) as a video frame. "Record the canvas as video" does this for you.</dd>
             <dt><code>syntalos.timeSinceStartUsec()</code>, <code>syntalos.timeSinceStartMsec()</code></dt>
             <dd>Time since the run started, -1 if there is none. It is only good to about a millisecond.</dd>
             <dt><code>syntalos.isRunning</code>, <code>syntalos.onStart(fn)</code>, <code>syntalos.onStop(fn)</code></dt>
             <dd>Whether a run is active, and functions to call when one starts or stops.
-              If the sketch is loaded during a run, <code>onStart</code> functions are called right after <code>setup()</code>.</dd>
+              <code>onStart</code> functions are called after <code>setup()</code> and before any data arrives,
+              also if the sketch is loaded during a run. When <code>onStop</code> functions are called, the run
+              is over, so nothing they send is passed on.</dd>
+            <dt><code>syntalos.ports</code></dt>
+            <dd>The ports, as <code>{id, title, type, direction}</code>.</dd>
             <dt><code>print(...)</code>, <code>console.log(...)</code>, <code>syntalos.log(...)</code></dt>
             <dd>Write to the console below.</dd>
           </dl>
