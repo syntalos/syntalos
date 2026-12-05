@@ -491,6 +491,9 @@ void P5SketchModule::loadSketch()
 
     m_loadedSketch = m_settings.sketch;
     m_stageState = StageState::LOADING;
+    // outside of a run, the metadata of the last one is outdated, the next is known once it starts
+    if (state() != ModuleState::RUNNING)
+        m_stageBridge->setInputMetadata({});
     m_sketchError.clear();
     for (auto &port : m_ports)
         port.outColumns.clear();
