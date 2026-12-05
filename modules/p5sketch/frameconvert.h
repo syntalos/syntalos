@@ -26,7 +26,7 @@ namespace Syntalos::P5
 {
 
 /**
- * @brief Convert an OpenCV image into an 8-bit RGBA image, writing into @p dst.
+ * @brief Convert an OpenCV image into an opaque 8-bit RGBA image, writing into @p dst.
  *
  * @param src Source image (1, 3 or 4 channels; 8 bit, 16 bit or float).
  * @param dst Destination, must be a CV_8UC4 matrix of the same size as @p src.
@@ -58,7 +58,9 @@ inline bool convertToRgba(const cv::Mat &src, cv::Mat &dst)
         cv::cvtColor(src8, dst, cv::COLOR_BGR2RGBA);
         return true;
     case 4:
+        // the 4th byte is often just padding (BGRx), and video has no transparency anyway
         cv::cvtColor(src8, dst, cv::COLOR_BGRA2RGBA);
+        cv::bitwise_or(dst, cv::Scalar(0, 0, 0, 255), dst);
         return true;
     default:
         return false;

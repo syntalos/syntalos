@@ -113,10 +113,10 @@ private slots:
         QVERIFY(convertToRgba(gray, rgba));
         QCOMPARE(rgba.at<cv::Vec4b>(1, 1), cv::Vec4b(77, 77, 77, 255));
 
-        // BGRA -> RGBA keeps alpha
-        cv::Mat bgra(2, 2, CV_8UC4, cv::Scalar(1, 2, 3, 128));
+        // BGRA -> RGBA is always opaque, the 4th byte may be padding
+        cv::Mat bgra(2, 2, CV_8UC4, cv::Scalar(1, 2, 3, 0));
         QVERIFY(convertToRgba(bgra, rgba));
-        QCOMPARE(rgba.at<cv::Vec4b>(0, 1), cv::Vec4b(3, 2, 1, 128));
+        QCOMPARE(rgba.at<cv::Vec4b>(0, 1), cv::Vec4b(3, 2, 1, 255));
 
         // 16-bit gray is scaled down
         cv::Mat gray16(2, 2, CV_16UC1, cv::Scalar(65535));
