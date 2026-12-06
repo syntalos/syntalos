@@ -552,7 +552,10 @@ def run_test(syntalos_bin, manifest_path):
                     companion_proc.kill()
                     companion_stdout, companion_stderr = companion_proc.communicate()
                     process.kill()
-                    process.communicate()
+                    stdout_data, stderr_data = process.communicate()
+                    print_stdout_stderr(stdout_data, stderr_data)
+                    print("  --- Companion ---", file=sys.stderr)
+                    print_stdout_stderr(companion_stdout, companion_stderr)
                     return False
 
                 if companion_proc.returncode != 0:
@@ -581,10 +584,13 @@ def run_test(syntalos_bin, manifest_path):
                 except subprocess.TimeoutExpired:
                     print(f"  [!] Test timed out after {timeout} seconds", file=sys.stderr)
                     process.kill()
-                    process.communicate()
+                    stdout_data, stderr_data = process.communicate()
+                    print_stdout_stderr(stdout_data, stderr_data)
                     if companion_proc:
                         companion_proc.kill()
-                        companion_proc.communicate()
+                        companion_stdout, companion_stderr = companion_proc.communicate()
+                        print("  --- Companion ---", file=sys.stderr)
+                        print_stdout_stderr(companion_stdout, companion_stderr)
                     return False
 
             # wait for companion to finish after Syntalos exits (normal order only)
