@@ -639,9 +639,7 @@ public:
             ss.writer->setTimeDataTypes(TSyncFileDataType::UINT64, TSyncFileDataType::UINT64);
             ss.writer->setChunkSize(120); // new chunk about every 2 min at 1 Hz
 
-            auto fname = dataset->addAuxDataFile(
-                QStringLiteral("%1-samplecount.tsync").arg(si->name).toStdString(),
-                "tsync");
+            auto fname = dataset->addAuxDataFile(std::format("{}-samplecount.tsync", si->name.toStdString()));
             if (!fname) {
                 raiseError(qstr(fname.error()));
                 return false;

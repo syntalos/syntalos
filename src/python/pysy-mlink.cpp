@@ -1707,28 +1707,53 @@ PYBIND11_MODULE(syntalos_mlink, m)
             "Returns the path where the data should be written (pathlib.Path).\n"
             ":param scan: If True, treat ``file_name`` as a glob pattern scanned at save time.")
         .def(
+            "add_data_file_part",
+            &EDLDataset::addDataFilePart,
+            py::arg("file_name"),
+            py::arg("index") = -1,
+            "Add a part to the primary data file.\n"
+            "\n"
+            "Returns the path where the part should be written (pathlib.Path).")
+        .def(
             "add_aux_file",
             [](EDLDataset &ds,
                const std::string &fileName,
-               const std::string &key,
                const std::string &summary,
+               const std::string &key,
                bool scanPattern) {
                 if (scanPattern) {
                     ds.addAuxDataScanPattern(fileName, summary);
                     return ds.path();
                 }
-                auto res = ds.addAuxDataFile(fileName, key, summary);
+                auto res = ds.addAuxDataFile(fileName, summary, key);
+                if (!res)
+                    throw SyntalosPyError(res.error());
+                return *res;
+            },
+            py::arg("file_name"),
+            py::arg("summary") = std::string{},
+            py::arg("key") = std::string{},
+            py::arg("scan") = false,
+            "Register an auxiliary data file (or scan pattern).\n"
+            "\n"
+            "Returns the path where the data should be written (pathlib.Path).\n"
+            ":param key: Groups the parts of this file for add_aux_file_part(). It is not saved,\n"
+            "    and is the file name if not set.")
+        .def(
+            "add_aux_file_part",
+            [](EDLDataset &ds, const std::string &fileName, const std::string &key, int index) {
+                auto res = ds.addAuxDataFilePart(fileName, key, index);
                 if (!res)
                     throw SyntalosPyError(res.error());
                 return *res;
             },
             py::arg("file_name"),
             py::arg("key") = std::string{},
-            py::arg("summary") = std::string{},
-            py::arg("scan") = false,
-            "Register an auxiliary data file (or scan pattern).\n"
+            py::arg("index") = -1,
+            "Add a part to the auxiliary data file with the given key.\n"
             "\n"
-            "Returns the path where the data should be written (pathlib.Path).")
+            "A new auxiliary data file is registered if no file has this key yet.\n"
+            "Returns the path where the part should be written (pathlib.Path).")
         .def(
             "path_for_basename",
             &EDLDataset::pathForDataBasename,

@@ -24,6 +24,7 @@
 
 #include <cstddef>
 #include <map>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -60,6 +61,23 @@ toml::date_time toToml(const EdlDateTime &dt);
  * @brief Convert a MetaValue map to a TOML table.
  */
 toml::table toTomlTable(const std::map<std::string, MetaValue> &attrs);
+
+/**
+ * @brief Convert a TOML date-time back into an EdlDateTime.
+ *
+ * Values without a time zone offset are read as local time.
+ * Returns an empty value if the time can not be represented, which is the case
+ * for dates before 1678 or after 2261.
+ */
+std::optional<EdlDateTime> fromToml(const toml::date_time &tdt);
+
+/**
+ * @brief Convert a TOML table into a MetaValue map.
+ *
+ * Dates and times have no MetaValue representation and are converted to
+ * their ISO 8601 string form.
+ */
+MetaStringMap fromTomlTable(const toml::table &tab);
 
 /**
  * @brief Sort a vector of strings, with any numbers sorted numerically / "naturally" for humans.

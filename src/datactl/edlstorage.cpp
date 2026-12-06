@@ -25,6 +25,7 @@
 #include <chrono>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -41,6 +42,29 @@ SY_DEFINE_LOG_CATEGORY(logEdl, "edl");
 using namespace Syntalos;
 
 static const std::string EDL_FORMAT_VERSION = "1";
+
+static std::string edlUnitStateToString(EDLUnitState state)
+{
+    switch (state) {
+    case EDLUnitState::RECORDING:
+        return "recording";
+    case EDLUnitState::RECOVERED:
+        return "recovered";
+    default:
+        return {};
+    }
+}
+
+static std::optional<EDLUnitState> edlUnitStateFromString(const std::string &str)
+{
+    if (str.empty())
+        return EDLUnitState::COMPLETE;
+    if (str == "recording")
+        return EDLUnitState::RECORDING;
+    if (str == "recovered")
+        return EDLUnitState::RECOVERED;
+    return std::nullopt;
+}
 
 /**
  * Make filenames multiplatform-safe and simpler.
@@ -69,6 +93,46 @@ static std::string edlSanitizeFilename(const std::string &name)
     if (tmp == "AUX")
         return "_AUX";
     return tmp;
+}
+
+/**
+ * Check that a data part is located within its dataset, and bring its path into the form we save.
+ *
+ * Syntalos itself only writes plain filenames, but other tools may use paths into subdirectories
+ * of the dataset, which we keep as they are. They must not point outside of the dataset though.
+ * This validation function only looks at the path, as the data may not have been written yet.
+ */
+static std::expected<EDLDataPart, std::string> checkedDataPart(const EDLDataPart &part)
+{
+    const auto normPath = fs::path(part.filename).lexically_normal();
+    if (normPath.empty() || normPath == ".")
+        return std::unexpected("Path of a data part must not be empty.");
+    if (normPath.is_absolute())
+        return std::unexpected(std::format("Path of a data part must be relative: {}", part.filename));
+    if (*normPath.begin() == "..")
+        return std::unexpected(std::format("Data part must be within its dataset directory: {}", part.filename));
+
+    auto result = part;
+    // a trailing separator would leave an empty last component, which we do not want in a manifest
+    result.filename = normPath.generic_string();
+    while (result.filename.size() > 1 && result.filename.back() == '/')
+        result.filename.pop_back();
+    return result;
+}
+
+/**
+ * Check all parts of a data file with checkedDataPart().
+ */
+static std::expected<EDLDataFile, std::string> checkedDataFile(const EDLDataFile &dataFile)
+{
+    auto result = dataFile;
+    for (auto &part : result.parts) {
+        auto checked = checkedDataPart(part);
+        if (!checked)
+            return std::unexpected(checked.error());
+        part = std::move(*checked);
+    }
+    return result;
 }
 
 static toml::table createManifestFileSection(EDLDataFile &df)
@@ -156,8 +220,13 @@ public:
     std::vector<EDLDataFile> auxDataFiles;
     std::map<std::string, MetaValue> attrs;
 
+    EDLUnitState state = EDLUnitState::COMPLETE;
+
     // set while a provisional snapshot of the unit is written
     bool provisional = false;
+
+    // set for units read from disk
+    bool loadedFromDisk = false;
     EDLUnit::ScanPattern pendingDataScan;
     std::vector<EDLUnit::ScanPattern> pendingAuxDataScans;
 
@@ -238,14 +307,16 @@ std::expected<void, std::string> EDLUnit::setName(const std::string &name)
     return {};
 }
 
-EdlDateTime EDLUnit::timeCreated() const
+std::optional<EdlDateTime> EDLUnit::timeCreated() const
 {
     const std::lock_guard<std::mutex> lock(d->mutex);
+    return d->timeCreated;
+}
 
-    // return current time as default
-    if (!d->timeCreated.has_value())
-        return edlCurrentDateTime();
-    return *d->timeCreated;
+void EDLUnit::setLoadedFromDisk()
+{
+    const std::lock_guard<std::mutex> lock(d->mutex);
+    d->loadedFromDisk = true;
 }
 
 void EDLUnit::setTimeCreated(const EdlDateTime &time)
@@ -264,6 +335,18 @@ void EDLUnit::setCollectionId(const Uuid &uuid)
 {
     const std::lock_guard<std::mutex> lock(d->mutex);
     d->collectionId = uuid;
+}
+
+EDLUnitState EDLUnit::state() const
+{
+    const std::lock_guard<std::mutex> lock(d->mutex);
+    return d->state;
+}
+
+void EDLUnit::setState(EDLUnitState state)
+{
+    const std::lock_guard<std::mutex> lock(d->mutex);
+    d->state = state;
 }
 
 std::string EDLUnit::collectionShortTag() const
@@ -345,7 +428,7 @@ void EDLUnit::setDetached(bool detached)
     d->isDetached = detached;
 }
 
-std::expected<void, std::string> EDLUnit::save()
+std::expected<void, std::string> EDLUnit::saveSelf()
 {
     if (isDetached())
         return {};
@@ -413,17 +496,21 @@ std::string EDLUnit::serializeManifest()
 
     // default creation time is now, with second-resolution
     const auto timeCreated = d->timeCreated.has_value() ? *d->timeCreated : edlCurrentDateTime();
-    if (!d->provisional) {
+    if (!d->provisional && !d->loadedFromDisk) {
         // A provisional snapshot is written when the recording starts, and must not
         // decide on the creation time that the final metadata will carry.
+        // Existing data never gets a creation time that we made up.
         d->timeCreated = timeCreated;
     }
 
     document.insert("format_version", d->formatVersion);
     document.insert("type", objectKindString());
     document.insert("time_created", edl::toToml(timeCreated));
-    if (d->provisional)
-        document.insert("state", "recording");
+
+    // a provisional snapshot always describes data that is still being recorded
+    const auto state = d->provisional ? EDLUnitState::RECORDING : d->state;
+    if (state != EDLUnitState::COMPLETE)
+        document.insert("state", edlUnitStateToString(state));
 
     if (!d->collectionId.isEmpty())
         document.insert("collection_id", d->collectionId.toHex());
@@ -502,6 +589,15 @@ std::string EDLUnit::serializeAttributes()
 
 std::expected<void, std::string> EDLUnit::saveManifest()
 {
+    {
+        const std::lock_guard<std::mutex> lock(d->mutex);
+        if (d->loadedFromDisk && !d->timeCreated.has_value())
+            return std::unexpected(
+                std::format(
+                    "Unit '{}' was loaded without a creation time, which needs to be set before it can be saved.",
+                    d->name));
+    }
+
     const auto p = path();
     std::error_code ec;
     fs::create_directories(p, ec);
@@ -571,8 +667,31 @@ public:
     Private() = default;
     ~Private() = default;
 
+    /**
+     * An auxiliary data file, with the key that groups its parts while they are added.
+     * The key is never saved.
+     */
+    struct AuxFile {
+        std::string key;
+        EDLDataFile file;
+    };
+
+    std::vector<EDLDataFile> auxFileList() const
+    {
+        std::vector<EDLDataFile> result;
+        result.reserve(auxFiles.size());
+        for (const auto &aux : auxFiles)
+            result.push_back(aux.file);
+        return result;
+    }
+
+    std::vector<AuxFile>::iterator findAuxFile(const std::string &key)
+    {
+        return std::ranges::find(auxFiles, key, &AuxFile::key);
+    }
+
     EDLDataFile dataFile;
-    std::map<std::string, EDLDataFile> auxFiles;
+    std::vector<AuxFile> auxFiles;
 
     std::pair<std::string, EDLDataFile> dataScanPattern;
     std::map<std::string, EDLDataFile> auxDataScanPatterns;
@@ -595,72 +714,76 @@ EDLDataset::EDLDataset(const std::string &name, EDLGroup *parent)
 
 EDLDataset::~EDLDataset() = default;
 
-std::expected<void, std::string> EDLDataset::save()
+std::vector<EDLDataFile> EDLDataset::_locked_resolveScanPatterns()
 {
-    if (rootPath().empty())
-        return std::unexpected("Unable to save dataset: No root directory is set.");
-
-    // check if we have to scan for generated files
+    // Caller must hold d->mutex.
+    // Check if we have to scan for generated files.
     // this is *really* ugly, so hopefully this is just a temporary aid
     // to help modules (especially ones where we don't easily control the data generation)
     // to use the EDL scheme.
     // we protect against badly written modules by not having them accidentally register
     // files as both primary data and aux data.
+    std::vector<EDLDataFile> foundAuxFiles;
+    std::set<std::string> auxFileSet;
+    for (const auto &[pattern, adf] : d->auxDataScanPatterns) {
+        const auto files = findFilesByPattern(pattern);
+        if (files.empty()) {
+            SY_LOG_WARNING(
+                logEdl,
+                "Dataset '{}' expected aux data matching pattern `{}`, but nothing was found.",
+                name(),
+                pattern);
+        } else {
+            EDLDataFile afile;
+            afile.summary = adf.summary;
+            for (size_t i = 0; i < files.size(); ++i) {
+                auxFileSet.insert(files[i]);
+                EDLDataPart part(files[i]);
+                part.index = static_cast<int>(i);
+                afile.parts.push_back(part);
+            }
+            foundAuxFiles.push_back(std::move(afile));
+        }
+    }
+
+    if (!d->dataScanPattern.first.empty()) {
+        d->dataFile.parts.clear();
+        const auto files = findFilesByPattern(d->dataScanPattern.first);
+        if (files.empty()) {
+            SY_LOG_WARNING(
+                logEdl,
+                "Dataset '{}' expected data matching pattern `{}`, but nothing was found.",
+                name(),
+                d->dataScanPattern.first);
+        } else {
+            for (const auto &file : files) {
+                if (auxFileSet.count(file))
+                    continue;
+                EDLDataPart part(file);
+                d->dataFile.parts.push_back(part);
+            }
+            d->dataFile.summary = d->dataScanPattern.second.summary;
+        }
+    }
+
+    return foundAuxFiles;
+}
+
+std::expected<void, std::string> EDLDataset::save()
+{
+    if (rootPath().empty())
+        return std::unexpected("Unable to save dataset: No root directory is set.");
+    if (auto r = validate(); !r)
+        return r;
+
     {
         const std::lock_guard<std::mutex> lock(d->mutex);
 
-        std::set<std::string> auxFileSet;
-        for (const auto &[pattern, adf] : d->auxDataScanPatterns) {
-            const auto files = findFilesByPattern(pattern);
-            if (files.empty()) {
-                SY_LOG_WARNING(
-                    logEdl,
-                    "Dataset '{}' expected aux data matching pattern `{}`, but nothing was found.",
-                    name(),
-                    pattern);
-            } else {
-                for (size_t i = 0; i < files.size(); ++i) {
-                    auxFileSet.insert(files[i]);
-                    EDLDataPart part(files[i]);
-                    part.index = static_cast<int>(i);
-                    if (i == 0) {
-                        EDLDataFile afile;
-                        afile.summary = adf.summary;
-                        afile.parts.push_back(part);
-                        d->auxFiles[pattern] = std::move(afile);
-                    } else {
-                        d->auxFiles[pattern].parts.push_back(part);
-                    }
-                }
-            }
-        }
-
-        if (!d->dataScanPattern.first.empty()) {
-            d->dataFile.parts.clear();
-            const auto files = findFilesByPattern(d->dataScanPattern.first);
-            if (files.empty()) {
-                SY_LOG_WARNING(
-                    logEdl,
-                    "Dataset '{}' expected data matching pattern `{}`, but nothing was found.",
-                    name(),
-                    d->dataScanPattern.first);
-            } else {
-                for (const auto &file : files) {
-                    if (auxFileSet.count(file))
-                        continue;
-                    EDLDataPart part(file);
-                    d->dataFile.parts.push_back(part);
-                }
-                d->dataFile.summary = d->dataScanPattern.second.summary;
-            }
-        }
-
-        // collect aux data values into a vector for setDataObjects
-        std::vector<EDLDataFile> auxVec;
-        auxVec.reserve(d->auxFiles.size());
-        for (const auto &[k, adf] : d->auxFiles)
-            auxVec.push_back(adf);
-        setDataObjects(d->dataFile, auxVec);
+        // files found by scanning are only listed in the manifest, so the patterns stay
+        // in place in case data is added and the dataset is saved again
+        auto auxFiles = d->auxFileList();
+        std::ranges::move(_locked_resolveScanPatterns(), std::back_inserter(auxFiles));
+        setDataObjects(d->dataFile, auxFiles);
     }
 
     auto r = saveManifest();
@@ -673,6 +796,8 @@ std::expected<void, std::string> EDLDataset::saveProvisional()
 {
     if (rootPath().empty())
         return std::unexpected("Unable to save dataset: No root directory is set.");
+    if (auto r = validate(); !r)
+        return r;
 
     {
         const std::lock_guard<std::mutex> lock(d->mutex);
@@ -684,23 +809,88 @@ std::expected<void, std::string> EDLDataset::saveProvisional()
         for (const auto &[pattern, adf] : d->auxDataScanPatterns)
             auxScans.emplace_back(pattern, adf.summary);
 
-        std::vector<EDLDataFile> auxVec;
-        auxVec.reserve(d->auxFiles.size());
-        for (const auto &[k, adf] : d->auxFiles) {
-            // skip the results of an earlier scan, the pattern covers them
-            if (d->auxDataScanPatterns.contains(k))
-                continue;
-            auxVec.push_back(adf);
-        }
-
         const bool haveDataScan = !d->dataScanPattern.first.empty();
-        setDataObjects(haveDataScan ? std::nullopt : std::optional<EDLDataFile>(d->dataFile), auxVec);
+        setDataObjects(haveDataScan ? std::nullopt : std::optional<EDLDataFile>(d->dataFile), d->auxFileList());
         setPendingScanPatterns(
             haveDataScan ? ScanPattern(d->dataScanPattern.first, d->dataScanPattern.second.summary) : ScanPattern{},
             auxScans);
     }
 
     return EDLUnit::saveProvisional();
+}
+
+std::expected<void, std::string> EDLDataset::setDataFile(const EDLDataFile &dataFile)
+{
+    auto checked = checkedDataFile(dataFile);
+    if (!checked)
+        return std::unexpected(std::format("Invalid data for dataset '{}': {}", name(), checked.error()));
+
+    const std::lock_guard<std::mutex> lock(d->mutex);
+    d->dataFile = std::move(*checked);
+    return {};
+}
+
+std::vector<EDLDataFile> EDLDataset::auxDataFiles() const
+{
+    const std::lock_guard<std::mutex> lock(d->mutex);
+    return d->auxFileList();
+}
+
+std::expected<void, std::string> EDLDataset::setAuxDataFiles(const std::vector<EDLDataFile> &auxFiles)
+{
+    std::vector<Private::AuxFile> checkedAuxFiles;
+    checkedAuxFiles.reserve(auxFiles.size());
+    for (const auto &adf : auxFiles) {
+        auto checked = checkedDataFile(adf);
+        if (!checked)
+            return std::unexpected(std::format("Invalid auxiliary data for dataset '{}': {}", name(), checked.error()));
+        const auto key = checked->parts.empty() ? std::string{} : checked->parts.front().filename;
+        checkedAuxFiles.push_back({key, std::move(*checked)});
+    }
+
+    const std::lock_guard<std::mutex> lock(d->mutex);
+    d->auxFiles = std::move(checkedAuxFiles);
+    return {};
+}
+
+std::expected<void, std::string> EDLDataset::validate(bool recursive)
+{
+    const std::lock_guard<std::mutex> lock(d->mutex);
+
+    // the simple functions to register data only take filenames, but those could still be odd
+    if (auto r = checkedDataFile(d->dataFile); !r)
+        return std::unexpected(std::format("Invalid data in dataset '{}': {}", name(), r.error()));
+    for (const auto &aux : d->auxFiles) {
+        if (auto r = checkedDataFile(aux.file); !r)
+            return std::unexpected(std::format("Invalid auxiliary data in dataset '{}': {}", name(), r.error()));
+    }
+
+    return {};
+}
+
+std::pair<std::string, std::string> EDLDataset::dataScanPattern() const
+{
+    const std::lock_guard<std::mutex> lock(d->mutex);
+    return {d->dataScanPattern.first, d->dataScanPattern.second.summary};
+}
+
+std::map<std::string, std::string> EDLDataset::auxDataScanPatterns() const
+{
+    const std::lock_guard<std::mutex> lock(d->mutex);
+    std::map<std::string, std::string> result;
+    for (const auto &[pattern, adf] : d->auxDataScanPatterns)
+        result[pattern] = adf.summary;
+    return result;
+}
+
+void EDLDataset::resolveScanPatterns()
+{
+    const std::lock_guard<std::mutex> lock(d->mutex);
+    for (auto &adf : _locked_resolveScanPatterns())
+        d->auxFiles.push_back({adf.parts.front().filename, std::move(adf)});
+    d->dataScanPattern.first.clear();
+    d->dataScanPattern.second = EDLDataFile();
+    d->auxDataScanPatterns.clear();
 }
 
 bool EDLDataset::isEmpty() const
@@ -757,19 +947,23 @@ EDLDataFile EDLDataset::dataFile() const
 
 std::expected<fs::path, std::string> EDLDataset::addAuxDataFile(
     const std::string &fname,
-    const std::string &key,
-    const std::string &summary)
+    const std::string &summary,
+    const std::string &key)
 {
     const std::lock_guard<std::mutex> lock(d->mutex);
+    const auto baseName = fs::path(fname).filename().string();
+    const auto actualKey = key.empty() ? baseName : key;
+
     EDLDataFile adf;
     adf.summary = summary;
+    adf.parts.emplace_back(baseName);
 
-    const auto actualKey = key.empty() ? fs::path(fname).filename().string() : key;
-    d->auxFiles[actualKey] = adf;
-
-    const auto baseName = fs::path(fname).filename().string();
-    EDLDataPart part(baseName);
-    d->auxFiles[actualKey].parts.push_back(part);
+    // registering a file with the same key again replaces its entry
+    const auto it = d->findAuxFile(actualKey);
+    if (it == d->auxFiles.end())
+        d->auxFiles.push_back({actualKey, std::move(adf)});
+    else
+        it->file = std::move(adf);
 
     const auto p = path();
     if (p.empty())
@@ -790,12 +984,12 @@ std::expected<fs::path, std::string> EDLDataset::addAuxDataFilePart(
     const auto baseName = fs::path(fname).filename().string();
     const auto actualKey = key.empty() ? baseName : key;
 
-    if (!d->auxFiles.count(actualKey))
-        d->auxFiles[actualKey] = EDLDataFile();
-
     EDLDataPart part(baseName);
     part.index = index;
-    d->auxFiles[actualKey].parts.push_back(part);
+    auto it = d->findAuxFile(actualKey);
+    if (it == d->auxFiles.end())
+        it = d->auxFiles.insert(d->auxFiles.end(), {actualKey, EDLDataFile()});
+    it->file.parts.push_back(part);
 
     const auto p = path();
     if (p.empty())
@@ -996,11 +1190,14 @@ std::expected<std::shared_ptr<EDLDataset>, std::string> EDLGroup::datasetByName(
     return ds;
 }
 
-std::expected<void, std::string> EDLGroup::save()
+std::expected<void, std::string> EDLGroup::save(bool recursive)
 {
     // check if we even have a directory to save this data
     if (rootPath().empty())
         return std::unexpected("Unable to save experiment data: No root directory is set.");
+
+    if (!recursive)
+        return EDLUnit::saveSelf();
 
     if (auto r = validate(false); !r)
         return r;
@@ -1029,13 +1226,13 @@ std::expected<void, std::string> EDLGroup::save()
             it = snap.erase(it);
             continue;
         }
-        auto r = obj->save();
+        auto r = obj->saveSelf();
         if (!r)
             return std::unexpected(std::format("Saving of '{}' failed: {}", obj->name(), r.error()));
         ++it;
     }
 
-    return EDLUnit::save();
+    return EDLUnit::saveSelf();
 }
 
 std::expected<void, std::string> EDLGroup::saveProvisional()
@@ -1147,4 +1344,481 @@ void EDLCollection::setCollectionHasMoniker(bool useMoniker)
     }
 
     setCollectionMoniker(makeMonikerForUuid(collectionId()));
+}
+
+// ============================================================
+// Loading EDL trees from disk
+// ============================================================
+
+/**
+ * Find out what kind of file a path points to, without throwing exceptions.
+ * A path that does not exist is no error, but returns file_type::not_found.
+ */
+static std::expected<fs::file_type, std::string> fileTypeOf(const fs::path &path, bool followSymlinks = true)
+{
+    std::error_code ec;
+    const auto status = followSymlinks ? fs::status(path, ec) : fs::symlink_status(path, ec);
+    if (status.type() == fs::file_type::not_found)
+        return fs::file_type::not_found;
+    if (ec)
+        return std::unexpected(std::format("Unable to access '{}': {}", path.string(), ec.message()));
+    return status.type();
+}
+
+/**
+ * Find out what kind of file a metadata file is.
+ * Unlike a file that is simply missing, a link to a missing file is an error.
+ */
+static std::expected<fs::file_type, std::string> metadataFileTypeOf(const fs::path &path)
+{
+    const auto type = fileTypeOf(path);
+    if (!type || *type != fs::file_type::not_found)
+        return type;
+    const auto linkType = fileTypeOf(path, false);
+    if (linkType && *linkType == fs::file_type::symlink)
+        return std::unexpected(std::format("'{}' is a broken symbolic link.", path.string()));
+    return linkType;
+}
+
+static std::expected<toml::table, std::string> parseToml(const fs::path &fname)
+{
+    try {
+        return toml::parse_file(fname.string());
+    } catch (const toml::parse_error &e) {
+        return std::unexpected(std::format("Unable to parse '{}': {}", fname.string(), e.description()));
+    }
+}
+
+/**
+ * Read an optional string value from a TOML table.
+ * A missing value is returned as empty string, a value of any other type is an error.
+ */
+static std::expected<std::string, std::string> readTomlString(
+    const toml::table &tab,
+    std::string_view key,
+    const fs::path &dir)
+{
+    const auto node = tab.get(key);
+    if (node == nullptr)
+        return std::string{};
+    if (const auto str = node->as_string())
+        return str->get();
+    return std::unexpected(std::format("Value '{}' in the metadata of '{}' is not a string.", key, dir.string()));
+}
+
+static std::expected<EDLUnitKind, std::string> readUnitKind(const toml::table &mf, const fs::path &dir)
+{
+    const auto formatVersion = readTomlString(mf, "format_version", dir);
+    if (!formatVersion)
+        return std::unexpected(formatVersion.error());
+    if (formatVersion->empty())
+        return std::unexpected(
+            std::format("Unit '{}' has no EDL format version, its manifest may be empty or damaged.", dir.string()));
+    if (*formatVersion != EDL_FORMAT_VERSION)
+        return std::unexpected(
+            std::format("Unit '{}' has unsupported EDL format version '{}'.", dir.string(), *formatVersion));
+
+    const auto kindStr = readTomlString(mf, "type", dir);
+    if (!kindStr)
+        return std::unexpected(kindStr.error());
+    if (kindStr->empty())
+        return std::unexpected(std::format("Unit '{}' has no type.", dir.string()));
+    if (*kindStr == "collection")
+        return EDLUnitKind::COLLECTION;
+    if (*kindStr == "group")
+        return EDLUnitKind::GROUP;
+    if (*kindStr == "dataset")
+        return EDLUnitKind::DATASET;
+    return std::unexpected(std::format("Unit '{}' has unknown type '{}'.", dir.string(), *kindStr));
+}
+
+/**
+ * Parse the manifest of a unit from its directory, and check that it describes this kind of unit.
+ */
+static std::expected<toml::table, std::string> readUnitManifest(const EDLUnit *unit)
+{
+    const auto dir = unit->path();
+    auto mf = parseToml(dir / "manifest.toml");
+    if (!mf)
+        return std::unexpected(mf.error());
+    auto kind = readUnitKind(*mf, dir);
+    if (!kind)
+        return std::unexpected(kind.error());
+    if (*kind != unit->objectKind())
+        return std::unexpected(std::format("'{}' does not contain an EDL {}.", dir.string(), unit->objectKindString()));
+
+    return mf;
+}
+
+/**
+ * Values of a manifest that only a unit itself can set.
+ */
+struct EDLUnitProtectedValues {
+    std::string generatorId;
+    std::string collectionMoniker;
+};
+
+/**
+ * Read the properties all units have in common from a manifest, and the attributes of the unit.
+ */
+static std::expected<EDLUnitProtectedValues, std::string> readUnitCommon(EDLUnit *unit, const toml::table &mf)
+{
+    const auto dir = unit->path();
+
+    if (const auto node = mf.get("time_created")) {
+        const auto tdt = node->as_date_time();
+        if (tdt == nullptr)
+            return std::unexpected(std::format("Unit '{}' has an invalid creation time.", dir.string()));
+        const auto dt = edl::fromToml(tdt->get());
+        if (!dt.has_value())
+            return std::unexpected(std::format("Unit '{}' has a creation time we can not convert.", dir.string()));
+        unit->setTimeCreated(*dt);
+    }
+
+    // The collection is the only unit that has no parent, it defines the ID all of its children
+    // must have, if they have one at all. A collection without an ID is no valid collection.
+    const auto cidStr = readTomlString(mf, "collection_id", dir);
+    if (!cidStr)
+        return std::unexpected(cidStr.error());
+    if (cidStr->empty()) {
+        if (unit->parent() == nullptr)
+            return std::unexpected(std::format("Collection '{}' has no collection ID.", dir.string()));
+    } else {
+        const auto cid = Uuid::fromHex(*cidStr);
+        if (!cid.has_value())
+            return std::unexpected(std::format("Unit '{}' has an invalid collection ID: {}", dir.string(), *cidStr));
+        // an all-zero ID means "no ID" everywhere else
+        if (cid->isEmpty())
+            return std::unexpected(std::format("Unit '{}' has an empty collection ID.", dir.string()));
+        if (unit->parent() == nullptr)
+            unit->setCollectionId(*cid);
+        else if (*cid != unit->collectionId())
+            return std::unexpected(
+                std::format(
+                    "Unit '{}' belongs to a different collection ({}) than its parent ({}).",
+                    dir.string(),
+                    *cidStr,
+                    unit->collectionId().toHex()));
+    }
+
+    if (const auto node = mf.get("authors")) {
+        const auto authors = node->as_array();
+        if (authors == nullptr)
+            return std::unexpected(std::format("Authors of unit '{}' are not a list.", dir.string()));
+        for (const auto &authorNode : *authors) {
+            const auto tab = authorNode.as_table();
+            if (tab == nullptr)
+                return std::unexpected(std::format("Unit '{}' has an invalid author entry.", dir.string()));
+            EDLAuthor author;
+            for (const auto &[key, value] : *tab) {
+                const auto strValue = value.as_string();
+                if (strValue == nullptr)
+                    return std::unexpected(
+                        std::format("Author value '{}' of unit '{}' is not a string.", key.str(), dir.string()));
+                if (key == "name")
+                    author.name = strValue->get();
+                else if (key == "email")
+                    author.email = strValue->get();
+                else
+                    author.values[std::string(key.str())] = strValue->get();
+            }
+            unit->addAuthor(author);
+        }
+    }
+
+    const auto stateStr = readTomlString(mf, "state", dir);
+    if (!stateStr)
+        return std::unexpected(stateStr.error());
+    const auto state = edlUnitStateFromString(*stateStr);
+    if (!state.has_value())
+        return std::unexpected(std::format("Unit '{}' has unknown state '{}'.", dir.string(), *stateStr));
+    unit->setState(*state);
+
+    EDLUnitProtectedValues pvalues;
+    if (auto v = readTomlString(mf, "generator", dir); v)
+        pvalues.generatorId = std::move(*v);
+    else
+        return std::unexpected(v.error());
+    if (auto v = readTomlString(mf, "collection_moniker", dir); v)
+        pvalues.collectionMoniker = std::move(*v);
+    else
+        return std::unexpected(v.error());
+
+    // attributes are optional
+    const auto attrFname = dir / "attributes.toml";
+    const auto attrFileType = metadataFileTypeOf(attrFname);
+    if (!attrFileType)
+        return std::unexpected(attrFileType.error());
+    if (*attrFileType != fs::file_type::not_found) {
+        if (*attrFileType != fs::file_type::regular)
+            return std::unexpected(std::format("'{}' is not a regular file.", attrFname.string()));
+        auto attrs = parseToml(attrFname);
+        if (!attrs)
+            return std::unexpected(attrs.error());
+        unit->setAttributes(edl::fromTomlTable(*attrs));
+    }
+
+    return pvalues;
+}
+
+/**
+ * A data section of a manifest: Either a list of files, or the pattern to find them with.
+ */
+struct EDLDataSection {
+    EDLDataFile dataFile;
+    std::string scanPattern;
+};
+
+static std::expected<EDLDataSection, std::string> readDataSection(const toml::node &node, const fs::path &dir)
+{
+    const auto tab = node.as_table();
+    if (tab == nullptr)
+        return std::unexpected(std::format("Dataset '{}' has an invalid data section.", dir.string()));
+
+    EDLDataSection section;
+    for (const auto &[key, target] : std::initializer_list<std::pair<std::string_view, std::string *>>{
+             {"file_type",    &section.dataFile.fileType },
+             {"media_type",   &section.dataFile.mediaType},
+             {"class",        &section.dataFile.className},
+             {"summary",      &section.dataFile.summary  },
+             {"scan_pattern", &section.scanPattern       }
+    }) {
+        auto value = readTomlString(*tab, key, dir);
+        if (!value)
+            return std::unexpected(value.error());
+        *target = std::move(*value);
+    }
+
+    if (const auto partsNode = tab->get("parts")) {
+        const auto parts = partsNode->as_array();
+        if (parts == nullptr)
+            return std::unexpected(std::format("Data parts of dataset '{}' are not a list.", dir.string()));
+        for (const auto &partNode : *parts) {
+            const auto partTab = partNode.as_table();
+            if (partTab == nullptr)
+                return std::unexpected(std::format("Dataset '{}' has an invalid data part entry.", dir.string()));
+            const auto fname = readTomlString(*partTab, "fname", dir);
+            if (!fname)
+                return std::unexpected(fname.error());
+
+            // a part without an index is the only part of its data file
+            int index = -1;
+            if (const auto indexNode = partTab->get("index")) {
+                const auto indexValue = indexNode->as_integer();
+                if (indexValue == nullptr || indexValue->get() < -1 || !std::in_range<int>(indexValue->get()))
+                    return std::unexpected(
+                        std::format("Data part '{}' of dataset '{}' has an invalid index.", *fname, dir.string()));
+                index = static_cast<int>(indexValue->get());
+            }
+
+            EDLDataPart rawPart;
+            rawPart.filename = *fname;
+            rawPart.index = index;
+            auto part = checkedDataPart(rawPart);
+            if (!part)
+                return std::unexpected(std::format("Invalid data part in '{}': {}", dir.string(), part.error()));
+            section.dataFile.parts.push_back(*part);
+        }
+    }
+
+    // a file found by scanning can't be described any further, as we don't know what it is yet
+    if (!section.scanPattern.empty()
+        && (tab->contains("parts") || !section.dataFile.fileType.empty() || !section.dataFile.mediaType.empty()
+            || !section.dataFile.className.empty()))
+        return std::unexpected(
+            std::format("Dataset '{}' has a data section with a scan pattern and other data details.", dir.string()));
+
+    // The parts of a file with more than one part must all have a different index.
+    // Parts may be listed in any order in the manifest, but are used in the order of their index.
+    auto &parts = section.dataFile.parts;
+    if (parts.size() > 1) {
+        std::ranges::stable_sort(parts, {}, &EDLDataPart::index);
+        if (parts.front().index < 0)
+            return std::unexpected(std::format("Data part of dataset '{}' has no index.", dir.string()));
+        const auto dup = std::ranges::adjacent_find(parts, {}, &EDLDataPart::index);
+        if (dup != parts.end())
+            return std::unexpected(
+                std::format("Index {} is used by more than one data part of dataset '{}'.", dup->index, dir.string()));
+    }
+
+    return section;
+}
+
+std::expected<void, std::string> EDLDataset::loadFromDisk()
+{
+    auto mf = readUnitManifest(this);
+    if (!mf)
+        return std::unexpected(mf.error());
+    const auto pvalues = readUnitCommon(this, *mf);
+    if (!pvalues)
+        return std::unexpected(pvalues.error());
+    setGeneratorId(pvalues->generatorId);
+    setCollectionMoniker(pvalues->collectionMoniker);
+    setLoadedFromDisk();
+
+    const auto dir = path();
+    if (const auto dataNode = mf->get("data")) {
+        auto section = readDataSection(*dataNode, dir);
+        if (!section)
+            return std::unexpected(section.error());
+        if (section->scanPattern.empty()) {
+            if (auto r = setDataFile(section->dataFile); !r)
+                return r;
+        } else {
+            setDataScanPattern(section->scanPattern, section->dataFile.summary);
+        }
+    }
+
+    // auxiliary data is an array of tables, but used to be a single table in older files
+    if (const auto auxNode = mf->get("data_aux")) {
+        std::vector<const toml::node *> auxSectionNodes;
+        if (const auto auxArr = auxNode->as_array()) {
+            for (const auto &node : *auxArr)
+                auxSectionNodes.push_back(&node);
+        } else {
+            auxSectionNodes.push_back(auxNode);
+        }
+
+        std::vector<EDLDataFile> auxFiles;
+        for (const auto node : auxSectionNodes) {
+            auto section = readDataSection(*node, dir);
+            if (!section)
+                return std::unexpected(section.error());
+            if (section->scanPattern.empty())
+                auxFiles.push_back(std::move(section->dataFile));
+            else
+                addAuxDataScanPattern(section->scanPattern, section->dataFile.summary);
+        }
+        if (auto r = setAuxDataFiles(auxFiles); !r)
+            return r;
+    }
+
+    // scan patterns only help to write metadata while data is being recorded, and must
+    // be resolved into actual files once the recording is complete
+    if (state() != EDLUnitState::RECORDING && (!dataScanPattern().first.empty() || !auxDataScanPatterns().empty()))
+        return std::unexpected(
+            std::format("Dataset '{}' has a scan pattern, but is not being recorded anymore.", dir.string()));
+
+    return {};
+}
+
+std::expected<void, std::string> EDLGroup::loadFromDisk()
+{
+    auto mf = readUnitManifest(this);
+    if (!mf)
+        return std::unexpected(mf.error());
+    const auto pvalues = readUnitCommon(this, *mf);
+    if (!pvalues)
+        return std::unexpected(pvalues.error());
+    setGeneratorId(pvalues->generatorId);
+    setCollectionMoniker(pvalues->collectionMoniker);
+    setLoadedFromDisk();
+
+    const auto dir = path();
+    std::vector<fs::path> subdirs;
+    std::error_code ec;
+    for (auto it = fs::directory_iterator(dir, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        const auto &entryPath = it->path();
+
+        // only directories with a manifest are EDL units, anything else is no part of the tree
+        const auto entryType = fileTypeOf(entryPath, false);
+        if (!entryType)
+            return std::unexpected(entryType.error());
+        const bool isLink = *entryType == fs::file_type::symlink;
+        const auto targetType = isLink ? fileTypeOf(entryPath) : entryType;
+        if (!targetType)
+            return std::unexpected(
+                std::format(
+                    "'{}' is a symbolic link that can not be resolved: {}",
+                    entryPath.string(),
+                    targetType.error()));
+        if (*targetType != fs::file_type::directory)
+            continue;
+
+        const auto manifestType = metadataFileTypeOf(entryPath / "manifest.toml");
+        if (!manifestType)
+            return std::unexpected(manifestType.error());
+        if (*manifestType != fs::file_type::regular)
+            continue;
+
+        // a link to a unit could make it appear in more than one place, or even inside of itself
+        if (isLink)
+            return std::unexpected(
+                std::format(
+                    "'{}' is a symbolic link to an EDL unit, which is not allowed in an EDL tree.",
+                    entryPath.string()));
+        subdirs.push_back(entryPath);
+    }
+    if (ec)
+        return std::unexpected(std::format("Unable to read directory '{}': {}", dir.string(), ec.message()));
+    std::ranges::sort(subdirs);
+
+    for (const auto &subdir : subdirs) {
+        // we need to know what a unit is before we can create it
+        auto childMf = parseToml(subdir / "manifest.toml");
+        if (!childMf)
+            return std::unexpected(childMf.error());
+        auto kind = readUnitKind(*childMf, subdir);
+        if (!kind)
+            return std::unexpected(kind.error());
+
+        std::shared_ptr<EDLUnit> child;
+        if (*kind == EDLUnitKind::GROUP)
+            child = std::make_shared<EDLGroup>();
+        else if (*kind == EDLUnitKind::DATASET)
+            child = std::make_shared<EDLDataset>();
+        else
+            return std::unexpected(
+                std::format("'{}' is an EDL collection, which can not be part of another unit.", subdir.string()));
+
+        // name the unit exactly like its directory, and give it the path & collection ID of its parent
+        child->setPath(subdir);
+        addChild(child);
+        if (auto r = child->loadFromDisk(); !r)
+            return r;
+    }
+
+    return {};
+}
+
+std::expected<std::shared_ptr<EDLCollection>, std::string> EDLCollection::load(const fs::path &path)
+{
+    if (path.empty())
+        return std::unexpected("No path to load an EDL collection from was given.");
+
+    // The unit name is the last path component, so the path must be absolute and must not end
+    // with a separator. We keep symbolic links in the path, as it is what the user chose, unless
+    // a ".." follows one: that leads somewhere else than just removing the previous component.
+    std::error_code ec;
+    auto dir = fs::absolute(path, ec);
+    if (!ec) {
+        if (std::ranges::contains(dir, fs::path("..")))
+            dir = fs::weakly_canonical(dir, ec);
+        else
+            dir = dir.lexically_normal();
+    }
+    if (ec)
+        return std::unexpected(std::format("Unable to resolve path '{}': {}", path.string(), ec.message()));
+    if (!dir.has_filename())
+        dir = dir.parent_path();
+
+    const auto dirType = fileTypeOf(dir);
+    if (!dirType)
+        return std::unexpected(dirType.error());
+    if (*dirType == fs::file_type::not_found)
+        return std::unexpected(std::format("'{}' does not exist.", path.string()));
+    if (*dirType != fs::file_type::directory)
+        return std::unexpected(std::format("'{}' is not a directory.", path.string()));
+    const auto manifestType = metadataFileTypeOf(dir / "manifest.toml");
+    if (!manifestType)
+        return std::unexpected(manifestType.error());
+    if (*manifestType != fs::file_type::regular)
+        return std::unexpected(std::format("'{}' contains no EDL collection.", path.string()));
+
+    auto collection = std::make_shared<EDLCollection>();
+    collection->setPath(dir);
+    if (auto r = collection->loadFromDisk(); !r)
+        return std::unexpected(r.error());
+
+    return collection;
 }

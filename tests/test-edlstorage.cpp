@@ -3,7 +3,12 @@
 #include <QtTest>
 #include <chrono>
 #include <cstdint>
+#include <format>
+#include <fstream>
+#include <functional>
 #include <iostream>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "datactl/edlstorage.h"
 #include "datactl/edlutils.h"
@@ -199,7 +204,7 @@ private slots:
 
         auto dsetFiles = collection->datasetByName("files", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
         dsetFiles->setDataFile("values.csv", "Some values");
-        QVERIFY(dsetFiles->addAuxDataFile("values.tsync", "ts", "Timestamps").has_value());
+        QVERIFY(dsetFiles->addAuxDataFile("values.tsync", "Timestamps").has_value());
         dsetFiles->insertAttribute("sample_rate", MetaValue{2000});
 
         auto dsetScan = collection->datasetByName("scanned", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
@@ -285,6 +290,509 @@ private slots:
         QCOMPARE(
             auxList[0].toHash().value("parts").toList()[0].toHash().value("fname").toString(),
             QStringLiteral("a.tsync"));
+
+        // saving again finds the same files, and lists them only once
+        res = collection->save();
+        QVERIFY2(res.has_value(), res.has_value() ? "" : res.error().c_str());
+        manifest = parseTomlFile(scannedPath + QStringLiteral("/manifest.toml"), err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(manifest.value("data").toHash().value("parts").toList().size(), 2);
+        QCOMPARE(manifest.value("data_aux").toList().size(), 1);
+    }
+
+    void runEDLLoad()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        // write a collection the way a run does, interrupted after the provisional snapshot
+        auto collection = std::make_unique<EDLCollection>("interrupted");
+        collection->setRootPath(dir.path().toStdString());
+        collection->setGeneratorId("UnitTest 1.0");
+        collection->setCollectionHasMoniker(true);
+        // a zone with an offset that is not a whole hour, so a lost offset can not go unnoticed
+        const auto testZone = [] {
+            try {
+                return std::chrono::locate_zone("Asia/Kolkata");
+            } catch (const std::runtime_error &) {
+                return std::chrono::current_zone();
+            }
+        }();
+        const EdlDateTime timeCreated(testZone, std::chrono::sys_seconds{std::chrono::seconds{1764000000}});
+        collection->setTimeCreated(timeCreated);
+        collection->addAuthor(EDLAuthor("Rick Sanchez", "rick@c137.local"));
+        MetaStringMap attrs;
+        attrs["subject_id"] = "Morty";
+        attrs["recording_length_msec"] = int64_t{1234};
+        attrs["ratio"] = 0.5;
+        attrs["success"] = true;
+        MetaStringMap modInfo;
+        modInfo["id"] = "table";
+        modInfo["name"] = "Raw Table";
+        attrs["modules"] = MetaArray{modInfo};
+        collection->setAttributes(attrs);
+
+        auto dsetFiles = collection->datasetByName("files", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        dsetFiles->setDataFile("values.csv", "Some values");
+        QVERIFY(dsetFiles->addAuxDataFile("values.tsync", "Timestamps").has_value());
+        dsetFiles->insertAttribute("sample_rate", MetaValue{2000.0});
+
+        auto vidGroup = collection->groupByName("videos", EDLCreateFlag::CREATE_OR_OPEN).value_or(nullptr);
+        auto dsetCam = vidGroup->datasetByName("camera", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        dsetCam->setDataScanPattern("cam*.mkv", "Video");
+        dsetCam->addAuxDataScanPattern("cam*.tsync", "Video timestamps");
+
+        QVERIFY(collection->saveProvisional().has_value());
+        const auto collectionPath = fs::path(dir.path().toStdString()) / "interrupted";
+
+        // a directory without manifest is no part of the tree
+        fs::create_directories(collectionPath / "not-a-dataset");
+
+        auto loaded = EDLCollection::load(collectionPath);
+        QVERIFY2(loaded.has_value(), loaded.has_value() ? "" : loaded.error().c_str());
+        auto lc = *loaded;
+        QCOMPARE(lc->path(), collectionPath);
+        QCOMPARE(lc->name(), std::string("interrupted"));
+        QCOMPARE(lc->collectionId(), collection->collectionId());
+        QCOMPARE(lc->collectionMoniker(), collection->collectionMoniker());
+        QCOMPARE(lc->generatorId(), std::string("UnitTest 1.0"));
+        QCOMPARE(lc->state(), EDLUnitState::RECORDING);
+        QCOMPARE(lc->authors().size(), 1UL);
+        QCOMPARE(lc->authors()[0].email, std::string("rick@c137.local"));
+        QVERIFY(lc->timeCreated().has_value());
+        QCOMPARE(lc->timeCreated()->get_sys_time(), timeCreated.get_sys_time());
+
+        const auto lattrs = lc->attributes();
+        QCOMPARE(lattrs.at("subject_id"), MetaValue{"Morty"});
+        QCOMPARE(lattrs.at("recording_length_msec"), MetaValue{int64_t{1234}});
+        QCOMPARE(lattrs.at("ratio"), MetaValue{0.5});
+        QCOMPARE(lattrs.at("success"), MetaValue{true});
+        QCOMPARE(lattrs.at("modules"), MetaValue{MetaArray{modInfo}});
+
+        QCOMPARE(lc->children().size(), 2UL);
+        auto lfiles = lc->datasetByName("files").value_or(nullptr);
+        QVERIFY(lfiles != nullptr);
+        QCOMPARE(lfiles->state(), EDLUnitState::RECORDING);
+        QCOMPARE(lfiles->dataFile().parts.size(), 1UL);
+        QCOMPARE(lfiles->dataFile().parts[0].filename, std::string("values.csv"));
+        QCOMPARE(lfiles->dataFile().summary, std::string("Some values"));
+        QCOMPARE(lfiles->auxDataFiles().size(), 1UL);
+        QCOMPARE(lfiles->auxDataFiles()[0].summary, std::string("Timestamps"));
+        QCOMPARE(lfiles->attributes().at("sample_rate"), MetaValue{2000.0});
+
+        auto lvideos = lc->groupByName("videos").value_or(nullptr);
+        QVERIFY(lvideos != nullptr);
+        auto lcam = lvideos->datasetByName("camera").value_or(nullptr);
+        QVERIFY(lcam != nullptr);
+        QCOMPARE(lcam->path(), collectionPath / "videos" / "camera");
+        QCOMPARE(lcam->dataScanPattern().first, std::string("cam*.mkv"));
+        QCOMPARE(lcam->dataScanPattern().second, std::string("Video"));
+        QCOMPARE(lcam->auxDataScanPatterns().at("cam*.tsync"), std::string("Video timestamps"));
+
+        // complete the loaded tree, as a repair would do
+        for (const auto &fname : {"cam_2.mkv", "cam_10.mkv", "cam.tsync"}) {
+            std::ofstream f(lcam->path() / fname);
+            f << "data";
+        }
+        lcam->resolveScanPatterns();
+        QVERIFY(lcam->dataScanPattern().first.empty());
+        QCOMPARE(lcam->dataFile().parts.size(), 2UL);
+        QCOMPARE(lcam->dataFile().parts[0].filename, std::string("cam_2.mkv"));
+        QCOMPARE(lcam->dataFile().summary, std::string("Video"));
+        QCOMPARE(lcam->auxDataFiles()[0].parts[0].filename, std::string("cam.tsync"));
+        QCOMPARE(lcam->auxDataFiles().size(), 1UL);
+        QVERIFY(lcam->auxDataScanPatterns().empty());
+
+        // a directory as data part, with an explicit file type
+        EDLDataFile sglxData;
+        sglxData.fileType = "spikeglx";
+        sglxData.parts.push_back(EDLDataPart(std::string("run_g0")));
+        QVERIFY(lfiles->setDataFile(sglxData).has_value());
+
+        const std::function<void(EDLGroup *)> markRecovered = [&](EDLGroup *group) {
+            group->setState(EDLUnitState::RECOVERED);
+            for (const auto &child : group->children()) {
+                child->setState(EDLUnitState::RECOVERED);
+                if (auto g = std::dynamic_pointer_cast<EDLGroup>(child))
+                    markRecovered(g.get());
+            }
+        };
+        markRecovered(lc.get());
+        QVERIFY(lc->save().has_value());
+
+        auto reloaded = EDLCollection::load(collectionPath);
+        QVERIFY2(reloaded.has_value(), reloaded.has_value() ? "" : reloaded.error().c_str());
+        QCOMPARE((*reloaded)->state(), EDLUnitState::RECOVERED);
+        QCOMPARE((*reloaded)->collectionMoniker(), collection->collectionMoniker());
+        auto rfiles = (*reloaded)->datasetByName("files").value_or(nullptr);
+        QCOMPARE(rfiles->dataFile().fileType, std::string("spikeglx"));
+        QCOMPARE(rfiles->dataFile().parts[0].filename, std::string("run_g0"));
+        auto rcam = (*reloaded)->groupByName("videos").value_or(nullptr)->datasetByName("camera").value_or(nullptr);
+        QCOMPARE(rcam->state(), EDLUnitState::RECOVERED);
+        QCOMPARE(rcam->dataFile().parts.size(), 2UL);
+        QCOMPARE(rcam->dataFile().fileType, std::string("mkv"));
+        QVERIFY(rcam->dataScanPattern().first.empty());
+        QCOMPARE(rcam->auxDataFiles().size(), 1UL);
+        QVERIFY(rcam->auxDataScanPatterns().empty());
+
+        // saving a group by itself leaves its children alone
+        const auto camManifest = rcam->path() / "manifest.toml";
+        const auto camMTime = fs::last_write_time(camManifest);
+        auto rvideos = (*reloaded)->groupByName("videos").value_or(nullptr);
+        rvideos->setState(EDLUnitState::COMPLETE);
+        QVERIFY(rvideos->save(false).has_value());
+        QCOMPARE(fs::last_write_time(camManifest), camMTime);
+        QString err;
+        const auto videosManifest = parseTomlFile(
+            QString::fromStdString((rvideos->path() / "manifest.toml").string()),
+            err);
+        QVERIFY(!videosManifest.contains("state"));
+
+        // things that are no EDL collection can not be loaded
+        QVERIFY(!EDLCollection::load(collectionPath / "videos").has_value());
+        QVERIFY(!EDLCollection::load(collectionPath / "not-a-dataset").has_value());
+    }
+
+    void runEDLLoadErrors()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // the loader keeps links in the path, so we compare with the real path
+        const auto rootPath = fs::canonical(dir.path().toStdString());
+
+        auto collection = std::make_unique<EDLCollection>("coll");
+        collection->setRootPath(rootPath);
+        auto dset = collection->datasetByName("data", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        dset->setDataFile("values.csv");
+        QVERIFY(collection->saveProvisional().has_value());
+
+        // registering an aux file again replaces its entry, and keeps the order
+        QVERIFY(dset->addAuxDataFile("values.tsync", "Timestamps").has_value());
+        QVERIFY(dset->addAuxDataFile("values.idx", "Index").has_value());
+        QVERIFY(dset->addAuxDataFile("values.tsync", "Timestamps v2").has_value());
+        QCOMPARE(dset->auxDataFiles().size(), 2UL);
+        QCOMPARE(dset->auxDataFiles()[0].summary, std::string("Timestamps v2"));
+        QCOMPARE(dset->auxDataFiles()[1].parts[0].filename, std::string("values.idx"));
+
+        // the parts of an aux file are grouped by a key, which is not saved
+        QVERIFY(dset->addAuxDataFile("events_1.json", "Events", "events").has_value());
+        QVERIFY(dset->addAuxDataFilePart("events_2.json", "events", 1).has_value());
+        QCOMPARE(dset->auxDataFiles().size(), 3UL);
+        QCOMPARE(dset->auxDataFiles()[2].parts.size(), 2UL);
+        QCOMPARE(dset->auxDataFiles()[2].summary, std::string("Events"));
+        QVERIFY(collection->saveProvisional().has_value());
+        QVERIFY(!dset->serializeManifest().contains("events'"));
+
+        // a loaded aux file has the name of its first part as key
+        auto withAuxParts = EDLCollection::load(rootPath / "coll");
+        QVERIFY(withAuxParts.has_value());
+        auto laux = (*withAuxParts)->datasetByName("data").value_or(nullptr);
+        QCOMPARE(laux->auxDataFiles().size(), 3UL);
+        QCOMPARE(laux->auxDataFiles()[2].parts.size(), 2UL);
+        QCOMPARE(laux->auxDataFiles()[2].parts[1].filename, std::string("events_2.json"));
+        QVERIFY(laux->addAuxDataFilePart("events_3.json", "events_1.json", 2).has_value());
+        QCOMPARE(laux->auxDataFiles().size(), 3UL);
+        QCOMPARE(laux->auxDataFiles()[2].parts.size(), 3UL);
+        const auto collectionPath = rootPath / "coll";
+        const auto ownIdLine = std::format("collection_id = '{}'", collection->collectionId().toHex());
+
+        const auto loadError = [&](const fs::path &path = {}) -> std::string {
+            auto r = EDLCollection::load(path.empty() ? collectionPath : path);
+            return r.has_value() ? std::string{} : r.error();
+        };
+        QCOMPARE(loadError(), std::string{});
+
+        // relative paths and trailing separators do not change the name of the collection
+        const auto prevCwd = fs::current_path();
+        auto restoreCwd = qScopeGuard([&] {
+            std::error_code ec;
+            fs::current_path(prevCwd, ec);
+        });
+        fs::current_path(rootPath);
+        for (const auto &relPath : {"coll", "./coll", "coll/"}) {
+            auto rel = EDLCollection::load(relPath);
+            QVERIFY2(rel.has_value(), relPath);
+            QCOMPARE((*rel)->name(), std::string("coll"));
+            QCOMPARE((*rel)->path(), collectionPath);
+        }
+        fs::current_path(collectionPath);
+        auto dotLoaded = EDLCollection::load(".");
+        fs::current_path(prevCwd);
+        QVERIFY(dotLoaded.has_value());
+        QCOMPARE((*dotLoaded)->name(), std::string("coll"));
+
+        // ".." after a link leads to where the link points to, like it does for the OS
+        auto dotDotLoaded = EDLCollection::load(collectionPath / ".." / "coll");
+        QVERIFY(dotDotLoaded.has_value());
+        QCOMPARE((*dotDotLoaded)->path(), collectionPath);
+        fs::create_directories(rootPath / "real" / "sub");
+        fs::create_directory_symlink(rootPath / "real" / "sub", rootPath / "sublink");
+        QVERIFY(loadError(rootPath / "sublink" / ".." / "coll").contains("does not exist"));
+
+        // datasets written by other tools
+        const auto foreignDir = collectionPath / "foreign";
+        fs::create_directories(foreignDir);
+        const auto writeForeign = [&](const std::string &manifest) {
+            std::ofstream f(foreignDir / "manifest.toml", std::ios::trunc);
+            f << manifest;
+        };
+        const auto foreignWithPart = [&](const std::string &collectionIdLine, const std::string &fname) {
+            writeForeign(
+                std::format(
+                    "format_version = '1'\ntype = 'dataset'\n{}\n[data]\nparts = [{{ fname = '{}' }}]\n",
+                    collectionIdLine,
+                    fname));
+        };
+
+        // parts in subdirectories are kept, and a missing collection ID or creation time is fine
+        foreignWithPart("", "sub/run_g1/");
+        auto withSubdir = EDLCollection::load(collectionPath);
+        QVERIFY2(withSubdir.has_value(), withSubdir.has_value() ? "" : withSubdir.error().c_str());
+        auto lforeign = (*withSubdir)->datasetByName("foreign").value_or(nullptr);
+        QVERIFY(lforeign != nullptr);
+        QCOMPARE(lforeign->collectionId(), collection->collectionId());
+        QCOMPARE(lforeign->dataFile().parts[0].filename, std::string("sub/run_g1"));
+        QVERIFY(!lforeign->timeCreated().has_value());
+        QVERIFY(lforeign->serializeManifest().contains("collection_id"));
+
+        // existing data never gets a made-up creation time
+        auto noTimeSave = lforeign->save();
+        QVERIFY(!noTimeSave.has_value());
+        QVERIFY(noTimeSave.error().contains("without a creation time"));
+        QVERIFY(!lforeign->saveProvisional().has_value());
+        lforeign->setTimeCreated(edlCurrentDateTime());
+        QVERIFY(lforeign->save().has_value());
+
+        // parts must stay within their dataset
+        foreignWithPart(ownIdLine, "sub/file.bin");
+        QCOMPARE(loadError(), std::string{});
+        foreignWithPart(ownIdLine, "sub/../../escape");
+        QVERIFY(loadError().contains("within its dataset directory"));
+        foreignWithPart(ownIdLine, "/abs/path");
+        QVERIFY(loadError().contains("must be relative"));
+
+        // units of another collection do not belong into this one
+        foreignWithPart(std::format("collection_id = '{}'", newUuid7().toHex()), "data.bin");
+        QVERIFY(loadError().contains("different collection"));
+        foreignWithPart("collection_id = 5", "data.bin");
+        QVERIFY(loadError().contains("not a string"));
+        foreignWithPart(std::format("collection_id = '{{{}}}'", collection->collectionId().toHex()), "data.bin");
+        QVERIFY(loadError().contains("invalid collection ID"));
+        foreignWithPart("collection_id = '00000000-0000-0000-0000-000000000000'", "data.bin");
+        QVERIFY(loadError().contains("empty collection ID"));
+
+        // values only a unit itself can set are kept as well
+        writeForeign("format_version = '1'\ntype = 'dataset'\ngenerator = 'OtherTool 2.0'\n");
+        auto withGenerator = EDLCollection::load(collectionPath);
+        QVERIFY(withGenerator.has_value());
+        QVERIFY((*withGenerator)
+                    ->datasetByName("foreign")
+                    .value_or(nullptr)
+                    ->serializeManifest()
+                    .contains("OtherTool 2.0"));
+
+        // times with an explicit offset are exact
+        writeForeign("format_version = '1'\ntype = 'dataset'\ntime_created = 2025-11-24T17:00:00+05:30\n");
+        auto withOffset = EDLCollection::load(collectionPath);
+        QVERIFY(withOffset.has_value());
+        QCOMPARE(
+            (*withOffset)->datasetByName("foreign").value_or(nullptr)->timeCreated()->get_sys_time(),
+            std::chrono::sys_days{std::chrono::year{2025} / 11 / 24} + std::chrono::hours{11}
+                + std::chrono::minutes{30});
+
+        // parts are sorted by their index, which must fit
+        writeForeign(
+            "format_version = '1'\ntype = 'dataset'\n[data]\n"
+            "parts = [{ fname = 'c', index = 2 }, { fname = 'a', index = 0 }, { fname = 'b', index = 1 }]\n");
+        auto sorted = EDLCollection::load(collectionPath);
+        QVERIFY(sorted.has_value());
+        const auto sortedParts = (*sorted)->datasetByName("foreign").value_or(nullptr)->dataFile().parts;
+        QCOMPARE(sortedParts.size(), 3UL);
+        QCOMPARE(sortedParts[0].filename, std::string("a"));
+        QCOMPARE(sortedParts[2].filename, std::string("c"));
+        writeForeign(
+            "format_version = '1'\ntype = 'dataset'\n[data]\n"
+            "parts = [{ fname = 'a', index = 0 }, { fname = 'b' }]\n");
+        QVERIFY(loadError().contains("has no index"));
+        writeForeign(
+            "format_version = '1'\ntype = 'dataset'\n[data]\n"
+            "parts = [{ fname = 'a', index = 1 }, { fname = 'b', index = 1 }]\n");
+        QVERIFY(loadError().contains("more than one data part"));
+        for (const auto &badIndex : {"5000000000", "-2", "'1'"}) {
+            writeForeign(
+                std::format(
+                    "format_version = '1'\ntype = 'dataset'\n[data]\nparts = [{{ fname = 'a', index = {} }}]\n",
+                    badIndex));
+            QVERIFY2(loadError().contains("invalid index"), badIndex);
+        }
+
+        // aux data used to be a single table, and keeps its order otherwise
+        writeForeign(
+            "format_version = '1'\ntype = 'dataset'\n"
+            "[data_aux]\nsummary = 'Legacy'\nparts = [{ fname = 'legacy.tsync' }]\n");
+        auto legacyAux = EDLCollection::load(collectionPath);
+        QVERIFY(legacyAux.has_value());
+        const auto legacyAuxFiles = (*legacyAux)->datasetByName("foreign").value_or(nullptr)->auxDataFiles();
+        QCOMPARE(legacyAuxFiles.size(), 1UL);
+        QCOMPARE(legacyAuxFiles[0].summary, std::string("Legacy"));
+        writeForeign(
+            "format_version = '1'\ntype = 'dataset'\n"
+            "[[data_aux]]\nparts = [{ fname = 'z.tsync' }]\n"
+            "[[data_aux]]\nparts = [{ fname = 'a.tsync' }]\n");
+        auto orderedAux = EDLCollection::load(collectionPath);
+        QVERIFY(orderedAux.has_value());
+        const auto orderedAuxFiles = (*orderedAux)->datasetByName("foreign").value_or(nullptr)->auxDataFiles();
+        QCOMPARE(orderedAuxFiles.size(), 2UL);
+        QCOMPARE(orderedAuxFiles[0].parts[0].filename, std::string("z.tsync"));
+
+        // broken or incomplete metadata is never loaded silently
+        writeForeign("");
+        QVERIFY(loadError().contains("no EDL format version"));
+        writeForeign("format_version = '2'\ntype = 'dataset'\n");
+        QVERIFY(loadError().contains("unsupported EDL format version"));
+        writeForeign("format_version = '1'\ntype = 'dataset'\nstate = 'bogus'\n");
+        QVERIFY(loadError().contains("unknown state"));
+        writeForeign("format_version = '1'\ntype = 'dataset'\ntime_created = 5\n");
+        QVERIFY(loadError().contains("invalid creation time"));
+        writeForeign("format_version = '1'\ntype = 'dataset'\ntime_created = 9999-12-31T23:59:59Z\n");
+        QVERIFY(loadError().contains("can not convert"));
+        writeForeign("format_version = '1'\ntype = 'dataset'\nauthors = [{ name = 'A', email = 5 }]\n");
+        QVERIFY(loadError().contains("is not a string"));
+        writeForeign("format_version = '1'\ntype = 'dataset'\nauthors = 'A'\n");
+        QVERIFY(loadError().contains("are not a list"));
+        writeForeign("format_version = '1'\ntype = 'dataset'\nauthors = [5]\n");
+        QVERIFY(loadError().contains("invalid author entry"));
+        writeForeign(
+            "format_version = '1'\ntype = 'dataset'\nstate = 'recording'\n"
+            "[data]\nscan_pattern = '*.bin'\nparts = []\n");
+        QVERIFY(loadError().contains("scan pattern and other data details"));
+
+        // scan patterns are only allowed while recording
+        writeForeign(
+            "format_version = '1'\ntype = 'dataset'\nstate = 'recording'\n"
+            "[data]\nscan_pattern = '*.bin'\n[[data_aux]]\nscan_pattern = '*.tsync'\n");
+        QCOMPARE(loadError(), std::string{});
+        for (const auto &finalState : {"", "state = 'recovered'\n"}) {
+            writeForeign(
+                std::format("format_version = '1'\ntype = 'dataset'\n{}[data]\nscan_pattern = '*.bin'\n", finalState));
+            QVERIFY(loadError().contains("not being recorded anymore"));
+            writeForeign(
+                std::format(
+                    "format_version = '1'\ntype = 'dataset'\n{}[[data_aux]]\nscan_pattern = '*.tsync'\n",
+                    finalState));
+            QVERIFY(loadError().contains("not being recorded anymore"));
+        }
+        writeForeign("format_version = '1'\n");
+        QVERIFY(loadError().contains("has no type"));
+        writeForeign("format_version = '1'\ntype = 'collection'\n");
+        QVERIFY(loadError().contains("can not be part of another unit"));
+
+        // metadata files that are missing behind a link, or are no files, are not silently ignored
+        writeForeign("format_version = '1'\ntype = 'dataset'\n");
+        fs::create_symlink(foreignDir / "missing.toml", foreignDir / "attributes.toml");
+        QVERIFY(loadError().contains("broken symbolic link"));
+        fs::remove(foreignDir / "attributes.toml");
+        QCOMPARE(::mkfifo((foreignDir / "attributes.toml").c_str(), 0600), 0);
+        QVERIFY(loadError().contains("not a regular file"));
+        fs::remove(foreignDir / "attributes.toml");
+        fs::remove(foreignDir / "manifest.toml");
+        fs::create_symlink(foreignDir / "missing.toml", foreignDir / "manifest.toml");
+        QVERIFY(loadError().contains("broken symbolic link"));
+        fs::remove_all(foreignDir);
+        QCOMPARE(loadError(), std::string{});
+
+        // a directory that just happens to be called like a manifest is no unit
+        fs::create_directories(collectionPath / "odd" / "manifest.toml");
+        QCOMPARE(loadError(), std::string{});
+
+        // links to units are not allowed, links to anything else are no part of the tree
+        fs::create_directory_symlink(collectionPath / "data", collectionPath / "data-link");
+        QVERIFY(loadError().contains("symbolic link"));
+        fs::remove(collectionPath / "data-link");
+        fs::create_directory_symlink(collectionPath, collectionPath / "loop");
+        QVERIFY(loadError().contains("symbolic link"));
+        fs::remove(collectionPath / "loop");
+        fs::create_directory_symlink(collectionPath / "odd", collectionPath / "odd-link");
+        QCOMPARE(loadError(), std::string{});
+        fs::create_directory_symlink(collectionPath / "gone", collectionPath / "dangling-link");
+        QCOMPARE(loadError(), std::string{});
+        fs::create_symlink("selfloop", collectionPath / "selfloop");
+        QVERIFY(loadError().contains("can not be resolved"));
+        fs::remove(collectionPath / "selfloop");
+
+        // a directory we can not look into may contain a unit
+        const auto lockedDir = collectionPath / "locked";
+        fs::create_directories(lockedDir);
+        fs::permissions(lockedDir, fs::perms::none);
+        std::error_code probeEc;
+        fs::directory_iterator probe(lockedDir, probeEc);
+        // root, or a filesystem without permissions, can look into it anyway
+        if (probeEc)
+            QVERIFY(loadError().contains("Unable to access"));
+        fs::permissions(lockedDir, fs::perms::owner_all);
+
+        // a collection must have an ID
+        const auto noIdPath = rootPath / "no-id";
+        fs::create_directories(noIdPath);
+        {
+            std::ofstream f(noIdPath / "manifest.toml");
+            f << "format_version = '1'\ntype = 'collection'\n";
+        }
+        QVERIFY(loadError(noIdPath).contains("has no collection ID"));
+
+        // things that are no EDL collection can not be loaded
+        QVERIFY(loadError(collectionPath / "data").contains("does not contain an EDL collection"));
+        QVERIFY(loadError(collectionPath / "odd").contains("contains no EDL collection"));
+        QVERIFY(loadError(rootPath / "nonexistent").contains("does not exist"));
+        QVERIFY(loadError(collectionPath / "manifest.toml").contains("is not a directory"));
+    }
+
+    void runEDLDataPartChecks()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        auto collection = std::make_unique<EDLCollection>("parts");
+        collection->setRootPath(dir.path().toStdString());
+        auto dset = collection->datasetByName("data", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        QVERIFY(dset != nullptr);
+
+        // complete data files are only accepted if all of their parts are within the dataset
+        EDLDataFile goodData;
+        goodData.fileType = "spikeglx";
+        goodData.parts.push_back(EDLDataPart(std::string("run_g0")));
+        goodData.parts.push_back(EDLDataPart(std::string("sub/./run_g1/")));
+        goodData.parts[0].index = 0;
+        goodData.parts[1].index = 1;
+        QVERIFY(dset->setDataFile(goodData).has_value());
+        QCOMPARE(dset->dataFile().parts[1].filename, std::string("sub/run_g1"));
+
+        for (const auto &badName : {"../escape", "sub/../../escape", "/abs/path", "", "."}) {
+            EDLDataFile badData;
+            EDLDataPart badPart;
+            badPart.filename = badName;
+            badData.parts.push_back(badPart);
+            QVERIFY2(!dset->setDataFile(badData).has_value(), badName);
+            QVERIFY2(!dset->setAuxDataFiles({badData}).has_value(), badName);
+        }
+        // nothing was changed by the rejected data
+        QCOMPARE(dset->dataFile().fileType, std::string("spikeglx"));
+        QVERIFY(dset->auxDataFiles().empty());
+        QVERIFY(collection->save().has_value());
+
+        // the simple functions only keep the last part of a path, but that may still be invalid
+        dset->setDataFile("..");
+        auto r = dset->save();
+        QVERIFY(!r.has_value());
+        QVERIFY(r.error().contains("within its dataset directory"));
+        QVERIFY(!dset->saveProvisional().has_value());
+        dset->setDataFile("values.csv");
+        QVERIFY(dset->save().has_value());
+        QVERIFY(dset->addAuxDataFile("dir/").has_value());
+        r = dset->save();
+        QVERIFY(!r.has_value());
+        QVERIFY(r.error().contains("must not be empty"));
+        QVERIFY(!collection->validate().has_value());
     }
 
     void runUtilsSortTest()
@@ -333,6 +841,17 @@ private slots:
         QVERIFY(tsMs <= (afterMs + 1));
 
         QCOMPARE(Uuid::fromHex(uuidStr.toStdString()).value(), uuid);
+        QCOMPARE(Uuid::fromHex(uuidStr.toUpper().toStdString()).value(), uuid);
+
+        // only the canonical form is accepted
+        QVERIFY(!Uuid::fromHex("").has_value());
+        QVERIFY(!Uuid::fromHex("12345678123412341234123456789abc").has_value());
+        QVERIFY(!Uuid::fromHex("{12345678-1234-1234-1234-123456789abc}").has_value());
+        QVERIFY(!Uuid::fromHex("12345678-1234-1234-1234-123456789abx").has_value());
+        QVERIFY(!Uuid::fromHex("1234567-81234-1234-1234-123456789abc").has_value());
+        QVERIFY(!Uuid::fromHex("123456781234123412341234123456789abc").has_value());
+        QVERIFY(!Uuid::fromHex("12345678_1234-1234-1234-123456789abc").has_value());
+        QVERIFY(!Uuid::fromHex("12345678-1234-1234-1234-123456789abc ").has_value());
     }
 
     void runMonikerTest()

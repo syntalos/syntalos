@@ -282,8 +282,8 @@ public:
                                                                  QString::fromStdString(vidDataset->name()),
                                                                  time.toString("HH:mm yy-MM-dd"));
 
-        // we need to explicitly save the dataset here to ensure any globs are finalized into
-        // actual data- and aux file parts.
+        // we need to explicitly save the dataset here to ensure the data scan pattern is
+        // resolved into actual data parts, which we schedule for encoding below.
         const auto dsSaveRes = vidDataset->save();
         if (!dsSaveRes) {
             raiseError(

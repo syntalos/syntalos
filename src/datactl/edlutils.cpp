@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cstdint>
 #include <random>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -139,6 +140,83 @@ static toml::array metaArrayToToml(const MetaArray &arr)
             },
             static_cast<const MetaValue::Base &>(elem));
     }
+    return result;
+}
+
+std::optional<EdlDateTime> fromToml(const toml::date_time &tdt)
+{
+    using namespace std::chrono;
+
+    const local_days localDay{year{tdt.date.year} / month{tdt.date.month} / day{tdt.date.day}};
+    const auto localSecs = localDay + hours{tdt.time.hour} + minutes{tdt.time.minute} + seconds{tdt.time.second};
+
+    // The system clock counts nanoseconds in 64 bit, which only covers the years 1678 to 2262.
+    // We keep a day of margin for the time zone conversion.
+    constexpr auto minSecs = duration_cast<seconds>(system_clock::duration::min()) + days{1};
+    constexpr auto maxSecs = duration_cast<seconds>(system_clock::duration::max()) - days{1};
+    if (localSecs.time_since_epoch() < minSecs || localSecs.time_since_epoch() > maxSecs)
+        return std::nullopt;
+
+    const auto localTime = local_time<system_clock::duration>(
+        localSecs + duration_cast<system_clock::duration>(nanoseconds{tdt.time.nanosecond}));
+
+    if (tdt.offset.has_value()) {
+        // an explicit offset tells us the exact point in time
+        const auto sysTime = sys_time<system_clock::duration>(
+            localTime.time_since_epoch() - minutes{tdt.offset->minutes});
+        return EdlDateTime(current_zone(), sysTime);
+    }
+
+    // no offset: the time is local to wherever the reader is
+    try {
+        return EdlDateTime(current_zone(), localTime, choose::earliest);
+    } catch (const std::exception &) {
+        return std::nullopt;
+    }
+}
+
+static MetaValue metaValueFromTomlNode(const toml::node &node);
+
+static MetaArray metaArrayFromTomlArray(const toml::array &arr)
+{
+    MetaArray result;
+    result.reserve(arr.size());
+    for (const auto &elem : arr)
+        result.push_back(metaValueFromTomlNode(elem));
+    return result;
+}
+
+static MetaValue metaValueFromTomlNode(const toml::node &node)
+{
+    if (const auto v = node.as_string())
+        return MetaValue{v->get()};
+    if (const auto v = node.as_integer())
+        return MetaValue{static_cast<int64_t>(v->get())};
+    if (const auto v = node.as_floating_point())
+        return MetaValue{v->get()};
+    if (const auto v = node.as_boolean())
+        return MetaValue{v->get()};
+    if (const auto v = node.as_array())
+        return MetaValue{metaArrayFromTomlArray(*v)};
+    if (const auto v = node.as_table())
+        return MetaValue{fromTomlTable(*v)};
+
+    // dates & times have no MetaValue representation, so we keep their text form
+    std::stringstream sstr;
+    if (const auto v = node.as_date_time())
+        sstr << v->get();
+    else if (const auto v = node.as_date())
+        sstr << v->get();
+    else if (const auto v = node.as_time())
+        sstr << v->get();
+    return MetaValue{sstr.str()};
+}
+
+MetaStringMap fromTomlTable(const toml::table &tab)
+{
+    MetaStringMap result;
+    for (const auto &[key, node] : tab)
+        result.insert(std::string(key.str()), metaValueFromTomlNode(node));
     return result;
 }
 

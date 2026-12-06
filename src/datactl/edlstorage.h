@@ -51,6 +51,15 @@ enum class EDLUnitKind {
 };
 
 /**
+ * State of the data an EDL unit describes.
+ */
+enum class EDLUnitState {
+    COMPLETE,  ///< all data was recorded, the metadata is final
+    RECORDING, ///< data was still being recorded when the metadata was written
+    RECOVERED  ///< the recording was interrupted, and its metadata was fixed up afterwards
+};
+
+/**
  * Author information for an EDL collection.
  */
 class EDLAuthor
@@ -137,11 +146,26 @@ public:
     std::string name() const;
     virtual std::expected<void, std::string> setName(const std::string &name);
 
-    EdlDateTime timeCreated() const;
+    /**
+     * @brief Time this unit was created.
+     *
+     * Empty if no time was set yet. A new unit that has no creation time when it is saved
+     * gets the current time. A unit loaded from disk without a creation time can not be saved
+     * until a time is set, so we never make one up for existing data.
+     */
+    std::optional<EdlDateTime> timeCreated() const;
     void setTimeCreated(const EdlDateTime &time);
 
     Uuid collectionId() const;
     virtual void setCollectionId(const Uuid &uuid);
+
+    /**
+     * @brief State of the data described by this unit.
+     *
+     * Saved as the `state` entry of the manifest, which is omitted for complete units.
+     */
+    EDLUnitState state() const;
+    void setState(EDLUnitState state);
 
     /**
      * @brief Get part of the long collection-id as a short tag in e.g. filenames
@@ -169,7 +193,6 @@ public:
     bool isDetached() const;
     void setDetached(bool detached);
 
-    virtual std::expected<void, std::string> save();
     virtual std::expected<void, std::string> validate(bool recursive = true);
 
     /**
@@ -202,6 +225,11 @@ protected:
     void setDataObjects(std::optional<EDLDataFile> dataFile, const std::vector<EDLDataFile> &auxDataFiles = {});
     void setPendingScanPatterns(const ScanPattern &dataPattern, const std::vector<ScanPattern> &auxDataPatterns = {});
 
+    /**
+     * Save all data for this unit (but not its children).
+     */
+    virtual std::expected<void, std::string> saveSelf();
+
     std::expected<void, std::string> saveManifest();
     std::expected<void, std::string> saveAttributes();
 
@@ -210,6 +238,18 @@ protected:
 
     void setCollectionMoniker(const std::string &moniker);
     std::string collectionMoniker() const;
+
+    /**
+     * @brief Load the metadata of this unit from the directory set with setPath().
+     *
+     * Groups load all of their children as well.
+     */
+    virtual std::expected<void, std::string> loadFromDisk() = 0;
+
+    /**
+     * @brief Mark this unit as read from disk by loadFromDisk().
+     */
+    void setLoadedFromDisk();
 
 private:
     class Private;
@@ -232,8 +272,13 @@ public:
     EDLDataset(const EDLDataset &) = delete;
     EDLDataset &operator=(const EDLDataset &) = delete;
 
-    std::expected<void, std::string> save() override;
+    std::expected<void, std::string> save();
     std::expected<void, std::string> saveProvisional() override;
+
+    /**
+     * @brief Check that all registered data is located within the dataset directory.
+     */
+    std::expected<void, std::string> validate(bool recursive = true) override;
 
     bool isEmpty() const;
 
@@ -241,10 +286,30 @@ public:
     fs::path addDataFilePart(const std::string &fname, int index = -1);
     EDLDataFile dataFile() const;
 
+    /**
+     * @brief Register an auxiliary data file, which accompanies the primary data.
+     *
+     * The key groups the parts of an auxiliary data file while they are added
+     * with addAuxDataFilePart(). It only exists in memory and is never saved,
+     * and it is the filename if none is given. Registering a file with the same key
+     * again replaces its previous entry.
+     *
+     * @return Absolute path to write the file to.
+     */
     std::expected<fs::path, std::string> addAuxDataFile(
         const std::string &fname,
-        const std::string &key = {},
-        const std::string &summary = {});
+        const std::string &summary = {},
+        const std::string &key = {});
+
+    /**
+     * @brief Add a part to the auxiliary data file with the given key.
+     *
+     * A new auxiliary data file is registered if no file has this key yet.
+     * Auxiliary data files that were loaded or set with setAuxDataFiles() have the filename
+     * of their first part as key.
+     *
+     * @return Absolute path to write the part to.
+     */
     std::expected<fs::path, std::string> addAuxDataFilePart(
         const std::string &fname,
         const std::string &key = {},
@@ -287,10 +352,58 @@ public:
      */
     fs::path pathForDataPart(const EDLDataPart &dpart);
 
+    /**
+     * @brief Replace the primary data file of this dataset.
+     *
+     * Unlike setDataFile() with a filename, this keeps all properties of the given data file,
+     * like explicitly set file and media types, and parts in subdirectories.
+     * All parts must be relative paths within the dataset directory, otherwise
+     * an error is returned and nothing is changed.
+     */
+    std::expected<void, std::string> setDataFile(const EDLDataFile &dataFile);
+
+    /**
+     * @brief Auxiliary data files of this dataset, in the order they are listed in the manifest.
+     *
+     * Files that will be found by a scan pattern are not part of this list
+     * until the patterns are resolved.
+     */
+    std::vector<EDLDataFile> auxDataFiles() const;
+
+    /**
+     * @brief Replace all auxiliary data files of this dataset.
+     *
+     * All parts must be relative paths within the dataset directory, otherwise
+     * an error is returned and nothing is changed.
+     */
+    std::expected<void, std::string> setAuxDataFiles(const std::vector<EDLDataFile> &auxFiles);
+
+    /**
+     * @brief The pattern to find primary data files with, and its summary.
+     */
+    std::pair<std::string, std::string> dataScanPattern() const;
+
+    /**
+     * @brief The patterns to find auxiliary data files with, mapped to their summaries.
+     */
+    std::map<std::string, std::string> auxDataScanPatterns() const;
+
+    /**
+     * @brief Replace all scan patterns with the files they currently match.
+     *
+     * Saving a dataset lists the files its scan patterns currently match in the manifest
+     * as well, but keeps the patterns. The primary data file is updated with what was found,
+     * but auxiliary files found by scanning are not added to auxDataFiles().
+     * Resolving the patterns beforehand allows to look at or modify the resulting file lists first.
+     */
+    void resolveScanPatterns();
+
 private:
     class Private;
     std::unique_ptr<Private> d;
 
+    std::expected<void, std::string> loadFromDisk() override;
+    std::vector<EDLDataFile> _locked_resolveScanPatterns();
     std::vector<std::string> findFilesByPattern(const std::string &wildcard) const;
 };
 
@@ -330,9 +443,12 @@ public:
         const std::string &name,
         EDLCreateFlag flag = EDLCreateFlag::OPEN_ONLY);
 
-    std::expected<void, std::string> save() override;
+    std::expected<void, std::string> save(bool recursive = true);
     std::expected<void, std::string> saveProvisional() override;
     std::expected<void, std::string> validate(bool recursive = true) override;
+
+protected:
+    std::expected<void, std::string> loadFromDisk() override;
 
 private:
     class Private;
@@ -358,6 +474,18 @@ public:
 
     std::string collectionMoniker() const;
     void setCollectionHasMoniker(bool useMoniker);
+
+    /**
+     * @brief Load an EDL collection from disk.
+     *
+     * Subdirectories without a manifest are not part of the EDL tree, and are skipped.
+     * Loading fails if any unit can not be read completely, if a unit belongs to a different
+     * collection, or if a unit is a symbolic link.
+     * Loading changes nothing on disk.
+     *
+     * @param path Directory of the collection.
+     */
+    static std::expected<std::shared_ptr<EDLCollection>, std::string> load(const fs::path &path);
 
 private:
     class Private;
