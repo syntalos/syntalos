@@ -101,7 +101,7 @@ TimeSyncFileWriter::TimeSyncFileWriter()
     m_time1DType = TSyncFileDataType::UINT32;
     m_time2DType = TSyncFileDataType::UINT32;
     m_tsMode = TSyncFileMode::CONTINUOUS;
-    m_blockSize = 2800;
+    m_blockSize = 2816;
     m_writeFailed = false;
 }
 
@@ -437,11 +437,14 @@ void TimeSyncFileWriter::writeTimeEntry(const T1 &time1, const T2 &time2)
     }
 
     m_bIndex++;
-    if (m_bIndex >= m_blockSize)
+    if (m_bIndex >= m_blockSize) {
         writeBlockTerminator();
+        // a complete block is on its way to disk as soon as it is terminated
+        m_file.flush();
+    }
 
-    // the stream buffers data internally, so most write failures will only
-    // surface here once a buffer was flushed to disk (or on close())
+    // most write failures will only surface here once the stream's buffer
+    // was flushed to disk (or on close())
     checkStreamState("Writing data");
 }
 

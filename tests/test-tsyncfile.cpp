@@ -124,6 +124,44 @@ private slots:
         QFile::remove(QString::fromStdString(tsFilename + ".tsync"));
     }
 
+    void runTestFlushWhileWriting()
+    {
+        // entries have to reach the disk while the file is still being written,
+        // otherwise all timestamps of a run are lost if the process dies
+        const auto tsBasename = QStringLiteral("/tmp/tstest-%1").arg(createRandomString(8));
+        const auto tsFilename = tsBasename + QStringLiteral(".tsync");
+
+        auto tswriter = std::make_unique<TimeSyncFileWriter>();
+        tswriter->setFileName(tsBasename.toStdString());
+        tswriter->setChunkSize(128);
+        tswriter->setTimeDataTypes(TSyncFileDataType::INT64, TSyncFileDataType::INT64);
+        QVERIFY2(
+            tswriter->open("UnittestDummyModule", Uuid::fromHex("a12975f1-84b7-4350-8683-7a5fe9ed968f").value()),
+            tswriter->lastError().c_str());
+        tswriter->flush();
+        const auto headerSize = QFileInfo(tsFilename).size();
+        QVERIFY(headerSize > 0);
+
+        // a completed block is written out immediately, together with its terminator
+        const qint64 entrySize = 2 * sizeof(int64_t);
+        for (int i = 0; i < 128; ++i)
+            tswriter->writeTimes(microseconds_t(i * 1000), microseconds_t(i * 1000 + 5));
+        const auto oneBlockSize = headerSize + 128 * entrySize + 16;
+        QCOMPARE(QFileInfo(tsFilename).size(), oneBlockSize);
+
+        for (int i = 0; i < 10; ++i)
+            tswriter->writeTimes(microseconds_t(i * 1000), microseconds_t(i * 1000 + 5));
+
+        // closing terminates the open block, the result is a regular file
+        QVERIFY2(tswriter->close(), tswriter->lastError().c_str());
+        QCOMPARE(QFileInfo(tsFilename).size(), oneBlockSize + 10 * entrySize + 16);
+
+        TimeSyncFileReader tsreader;
+        QVERIFY2(tsreader.open(tsFilename.toStdString()), tsreader.lastError().c_str());
+        QCOMPARE(tsreader.times().size(), 138LU);
+        QFile::remove(tsFilename);
+    }
+
     void runBenchmark()
     {
         QBENCHMARK {
