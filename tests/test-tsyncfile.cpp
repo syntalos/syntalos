@@ -162,6 +162,130 @@ private slots:
         QFile::remove(tsFilename);
     }
 
+    void runTestFinalizeInterrupted()
+    {
+        // A file cut off at any point (as the writing process died) must be repairable,
+        // keeping every complete entry. We write a complete file, and cut copies of it.
+        const auto tsBasename = QStringLiteral("/tmp/tstest-%1").arg(createRandomString(8));
+        const auto tsFilename = tsBasename + QStringLiteral(".tsync");
+        const int blockSize = 128;
+        const int nEntries = 300;
+        const qint64 entrySize = sizeof(uint32_t) + sizeof(uint64_t);
+
+        TimeSyncFileWriter tswriter;
+        tswriter.setFileName(tsBasename.toStdString());
+        tswriter.setChunkSize(blockSize);
+        tswriter.setTimeDataTypes(TSyncFileDataType::UINT32, TSyncFileDataType::UINT64);
+        tswriter.setTimeUnits(TSyncFileTimeUnit::INDEX, TSyncFileTimeUnit::MICROSECONDS);
+        QVERIFY2(
+            tswriter.open("UnittestDummyModule", Uuid::fromHex("a12975f1-84b7-4350-8683-7a5fe9ed968f").value()),
+            tswriter.lastError().c_str());
+        for (int i = 0; i < nEntries; ++i)
+            tswriter.writeTimes(static_cast<uint64_t>(i), static_cast<uint64_t>(i * 1000 + 5));
+        QVERIFY(tswriter.close());
+
+        QFile full(tsFilename);
+        QVERIFY(full.open(QIODevice::ReadOnly));
+        const auto fullData = full.readAll();
+        full.close();
+
+        TimeSyncFileChecker checker;
+        auto res = checker.open(tsFilename.toStdString());
+        QVERIFY2(res.has_value(), res.has_value() ? "" : res.error().c_str());
+        QVERIFY(checker.isFinalized());
+        QVERIFY(checker.isHeaderComplete());
+        QCOMPARE(checker.entryCount(), static_cast<size_t>(nEntries));
+        QCOMPARE(checker.fileSize(), static_cast<uint64_t>(fullData.size()));
+        QCOMPARE(checker.danglingBytes(), static_cast<uint64_t>(0));
+
+        // the file holds two full blocks, and a final block with the remaining entries
+        const auto blockBytes = blockSize * entrySize + 16;
+        const auto lastBlockBytes = (nEntries - 2 * blockSize) * entrySize + 16;
+        const auto headerEnd = fullData.size() - 2 * blockBytes - lastBlockBytes;
+
+        // cut position -> expected number of entries after the repair
+        const std::vector<std::pair<qint64, size_t>> cuts = {
+            {headerEnd - 16,                                   0       }, // header without terminator
+            {headerEnd - 11,                                   0       }, // inside the header terminator
+            {headerEnd - 3,                                    0       }, // inside the header checksum
+            {headerEnd,                                        0       }, // header only
+            {headerEnd + 10 * entrySize + 5,                   10      }, // inside the 11th entry
+            {headerEnd + blockSize * entrySize,                128     }, // block without terminator
+            {headerEnd + blockSize * entrySize + 7,            128     }, // inside the block terminator
+            {headerEnd + blockBytes,                           128     }, // right after a complete block
+            {headerEnd + 2 * blockBytes + 44 * entrySize,      nEntries}, // last block without terminator
+            {headerEnd + 2 * blockBytes + 44 * entrySize + 9,  nEntries}, // inside the final terminator
+            {headerEnd + 2 * blockBytes + 44 * entrySize + 13,
+             nEntries                                                  }  // inside the final checksum, longer than an entry
+        };
+        for (const auto &[cutPos, expectedEntries] : cuts) {
+            const auto cutFname = tsBasename + QStringLiteral("-cut.tsync");
+            QFile cutFile(cutFname);
+            QVERIFY(cutFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            cutFile.write(fullData.left(cutPos));
+            cutFile.close();
+
+            TimeSyncFileChecker cutChecker;
+            auto state = cutChecker.open(cutFname.toStdString());
+            QVERIFY2(state.has_value(), state.has_value() ? "" : state.error().c_str());
+            QCOMPARE(cutChecker.entryCount(), expectedEntries);
+
+            auto fixed = cutChecker.finalize();
+            QVERIFY2(fixed.has_value(), fixed.has_value() ? "" : fixed.error().c_str());
+            QVERIFY(cutChecker.isFinalized());
+            QVERIFY(cutChecker.isHeaderComplete());
+            QCOMPARE(cutChecker.entryCount(), expectedEntries);
+            QCOMPARE(cutChecker.danglingBytes(), static_cast<uint64_t>(0));
+
+            TimeSyncFileReader tsreader;
+            QVERIFY2(tsreader.open(cutFname.toStdString()), tsreader.lastError().c_str());
+            const auto times = tsreader.times();
+            QCOMPARE(times.size(), expectedEntries);
+            for (size_t i = 0; i < times.size(); ++i) {
+                QCOMPARE(times[i].first, static_cast<long long>(i));
+                QCOMPARE(times[i].second, static_cast<long long>(i * 1000 + 5));
+            }
+            QFile::remove(cutFname);
+        }
+
+        // the header must be complete for a file to be of any use
+        {
+            const auto cutFname = tsBasename + QStringLiteral("-cut.tsync");
+            QFile cutFile(cutFname);
+            QVERIFY(cutFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            cutFile.write(fullData.left(30));
+            cutFile.close();
+            TimeSyncFileChecker cutChecker;
+            QVERIFY(!cutChecker.open(cutFname.toStdString()).has_value());
+            QVERIFY(!cutChecker.finalize().has_value());
+            QFile::remove(cutFname);
+        }
+
+        // an incomplete header terminator must still be what the writer would have written
+        {
+            const auto cutFname = tsBasename + QStringLiteral("-cut.tsync");
+            auto damaged = fullData.left(headerEnd - 11);
+            damaged[damaged.size() - 1] = static_cast<char>(damaged.back() ^ 0x5A);
+            QFile cutFile(cutFname);
+            QVERIFY(cutFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            cutFile.write(damaged);
+            cutFile.close();
+            TimeSyncFileChecker cutChecker;
+            QVERIFY(!cutChecker.open(cutFname.toStdString()).has_value());
+            QVERIFY(!cutChecker.finalize().has_value());
+            QFile::remove(cutFname);
+        }
+
+        // a complete file stays untouched
+        QVERIFY(checker.finalize().has_value());
+        QVERIFY(checker.isFinalized());
+        QCOMPARE(checker.entryCount(), static_cast<size_t>(nEntries));
+        QVERIFY(full.open(QIODevice::ReadOnly));
+        QCOMPARE(full.readAll(), fullData);
+        full.close();
+        QFile::remove(tsFilename);
+    }
+
     void runBenchmark()
     {
         QBENCHMARK {

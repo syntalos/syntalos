@@ -19,6 +19,7 @@
 
 #include "tsyncfile.h"
 
+#include <algorithm>
 #include <bit>
 #include <cerrno>
 #include <cstring>
@@ -26,6 +27,7 @@
 #include <fstream>
 #include <sstream>
 #include <system_error>
+#include <vector>
 
 #include "logging.h"
 
@@ -38,6 +40,131 @@ SY_DEFINE_LOG_CATEGORY(logTSyncFile, "tsyncfile");
 #define TSYNC_FILE_VERSION_MINOR 2
 
 #define TSYNC_FILE_BLOCK_TERM UINT64_C(0x00000000009198E2)
+
+// ============================================================
+// Helpers
+// ============================================================
+
+namespace
+{
+
+/**
+ * Size of a time value of the given type in bytes, or 0 if the type is unknown.
+ */
+size_t tsyncDataTypeSize(TSyncFileDataType dtype)
+{
+    switch (dtype) {
+    case TSyncFileDataType::INT16:
+    case TSyncFileDataType::UINT16:
+        return 2;
+    case TSyncFileDataType::INT32:
+    case TSyncFileDataType::UINT32:
+        return 4;
+    case TSyncFileDataType::INT64:
+    case TSyncFileDataType::UINT64:
+        return 8;
+    default:
+        return 0;
+    }
+}
+
+/**
+ * Read T as little-endian from is, feed into xxh3.
+ */
+template<class T>
+T csReadLE(std::istream &is, XXH3_state_t *state)
+{
+    static_assert(std::is_arithmetic_v<T>);
+    T le{};
+    is.read(reinterpret_cast<char *>(&le), sizeof(le));
+    XXH3_64bits_update(state, &le, sizeof(le));
+    if constexpr (std::endian::native == std::endian::big)
+        le = std::byteswap(le);
+    return le;
+}
+
+/**
+ * Read checksummed byte array (quint32 length + raw)
+ */
+std::string csReadBytes(std::istream &is, XXH3_state_t *state)
+{
+    uint32_t lenLE = 0;
+    is.read(reinterpret_cast<char *>(&lenLE), 4);
+    XXH3_64bits_update(state, &lenLE, 4);
+    if constexpr (std::endian::native == std::endian::big)
+        lenLE = std::byteswap(lenLE);
+    if (lenLE == 0xFFFFFFFFu)
+        return {}; // null QByteArray sentinel
+    std::string result(lenLE, '\0');
+    if (lenLE > 0) {
+        is.read(result.data(), lenLE);
+        XXH3_64bits_update(state, result.data(), lenLE);
+    }
+    return result;
+}
+
+/**
+ * Read T as little-endian from is, without checksumming it.
+ */
+template<class T>
+T readRawLE(std::istream &is)
+{
+    T le{};
+    is.read(reinterpret_cast<char *>(&le), sizeof(le));
+    if constexpr (std::endian::native == std::endian::big)
+        le = std::byteswap(le);
+    return le;
+}
+
+/**
+ * Read T as little-endian from buf at pos.
+ */
+template<class T>
+T bufReadLE(const std::vector<char> &buf, uint64_t pos)
+{
+    T le{};
+    std::memcpy(&le, buf.data() + pos, sizeof(T));
+    if constexpr (std::endian::native == std::endian::big)
+        le = std::byteswap(le);
+    return le;
+}
+
+/**
+ * Append value to buf as little-endian.
+ */
+void appendRawLE(std::vector<char> &buf, uint64_t value)
+{
+    if constexpr (std::endian::native == std::endian::big)
+        value = std::byteswap(value);
+    const auto bytes = reinterpret_cast<const char *>(&value);
+    buf.insert(buf.end(), bytes, bytes + sizeof(value));
+}
+
+/**
+ * Checksum of len bytes of buf, starting at pos.
+ */
+uint64_t xxh3Of(const std::vector<char> &buf, uint64_t pos, uint64_t len)
+{
+    return XXH3_64bits(buf.data() + pos, len);
+}
+
+/**
+ * Read the complete file into memory.
+ */
+std::expected<std::vector<char>, std::string> readWholeFile(const std::filesystem::path &fname)
+{
+    std::ifstream file(fname, std::ios::binary | std::ios::ate);
+    if (!file)
+        return std::unexpected(std::format("Unable to open '{}' for reading.", fname.string()));
+    const auto size = static_cast<std::streamsize>(file.tellg());
+    std::vector<char> buf(static_cast<size_t>(size));
+    file.seekg(0);
+    if (size > 0 && !file.read(buf.data(), size))
+        return std::unexpected(std::format("Unable to read '{}'.", fname.string()));
+    return buf;
+}
+
+} // namespace
 
 std::string Syntalos::tsyncFileTimeUnitToString(const TSyncFileTimeUnit &tsftunit)
 {
@@ -460,51 +587,6 @@ TimeSyncFileReader::TimeSyncFileReader()
 {
 }
 
-/**
- * Read T as little-endian from is, feed into xxh3.
- */
-template<class T>
-static T csReadLE(std::istream &is, XXH3_state_t *state)
-{
-    static_assert(std::is_arithmetic_v<T>);
-    T le{};
-    is.read(reinterpret_cast<char *>(&le), sizeof(le));
-    XXH3_64bits_update(state, &le, sizeof(le));
-    if constexpr (std::endian::native == std::endian::big)
-        le = std::byteswap(le);
-    return le;
-}
-
-/**
- * Read checksummed byte array (quint32 length + raw)
- */
-static std::string csReadBytes(std::istream &is, XXH3_state_t *state)
-{
-    uint32_t lenLE = 0;
-    is.read(reinterpret_cast<char *>(&lenLE), 4);
-    XXH3_64bits_update(state, &lenLE, 4);
-    if constexpr (std::endian::native == std::endian::big)
-        lenLE = std::byteswap(lenLE);
-    if (lenLE == 0xFFFFFFFFu)
-        return {}; // null QByteArray sentinel
-    std::string result(lenLE, '\0');
-    if (lenLE > 0) {
-        is.read(result.data(), lenLE);
-        XXH3_64bits_update(state, result.data(), lenLE);
-    }
-    return result;
-}
-
-template<class T>
-static T readRawLE(std::istream &is)
-{
-    T le{};
-    is.read(reinterpret_cast<char *>(&le), sizeof(le));
-    if constexpr (std::endian::native == std::endian::big)
-        le = std::byteswap(le);
-    return le;
-}
-
 bool TimeSyncFileReader::open(const std::string &fname)
 {
     std::ifstream file(fname, std::ios::binary);
@@ -776,4 +858,308 @@ std::pair<TSyncFileDataType, TSyncFileDataType> TimeSyncFileReader::timeDTypes()
 std::vector<std::pair<long long, long long>> TimeSyncFileReader::times() const
 {
     return m_times;
+}
+
+// ============================================================
+// TimeSyncFileChecker
+// ============================================================
+
+namespace
+{
+
+/**
+ * The bytes the writer puts after the header fields, which end at @p fieldsEnd:
+ * Zero padding to align the header to 8 bytes, the terminator and the header checksum.
+ */
+std::vector<char> tsyncHeaderTail(const std::vector<char> &buf, uint64_t fieldsEnd)
+{
+    const auto padding = static_cast<size_t>((static_cast<int64_t>(fieldsEnd) * -1) & 7);
+
+    // the checksum covers everything after the magic number, including the padding
+    std::vector<char> header(buf.begin() + 8, buf.begin() + static_cast<std::ptrdiff_t>(fieldsEnd));
+    header.resize(header.size() + padding, 0);
+
+    std::vector<char> tail(padding, 0);
+    appendRawLE(tail, TSYNC_FILE_BLOCK_TERM);
+    appendRawLE(tail, XXH3_64bits(header.data(), header.size()));
+    return tail;
+}
+
+/**
+ * Layout of a tsync file as found on disk.
+ */
+struct TSyncLayout {
+    bool headerComplete = false;
+    bool finalized = false;
+    uint64_t fileSize = 0;
+    int blockSize = 0;            /// entries per block
+    size_t entrySize = 0;         /// bytes per entry
+    size_t entryCount = 0;        /// all complete entries in the file
+    size_t openBlockEntries = 0;  /// complete entries after the last terminator, which have no terminator themselves
+    uint64_t danglingBytes = 0;   /// bytes at the end that belong to no complete entry
+    uint64_t headerFieldsEnd = 0; /// end of the header fields, where the padding begins
+    uint64_t openBlockOffset = 0; /// start of the entries after the last terminator
+};
+
+std::expected<TSyncLayout, std::string> tsyncReadLayout(const std::vector<char> &buf, const std::string &fname)
+{
+    TSyncLayout layout;
+    layout.fileSize = buf.size();
+
+    uint64_t pos = 0;
+    const auto need = [&](uint64_t n) {
+        return pos + n <= buf.size();
+    };
+    const auto truncatedHeaderError = [&]() {
+        return std::unexpected(
+            std::format("The header of '{}' is incomplete, the file contains no usable information.", fname));
+    };
+
+    if (!need(8) || bufReadLE<uint64_t>(buf, 0) != TSYNC_FILE_MAGIC)
+        return std::unexpected(std::format("'{}' is not a tsync file.", fname));
+    pos = 8;
+
+    if (!need(4))
+        return truncatedHeaderError();
+    const auto vMajor = bufReadLE<uint16_t>(buf, pos);
+    const auto vMinor = bufReadLE<uint16_t>(buf, pos + 2);
+    pos += 4;
+    if (vMajor != TSYNC_FILE_VERSION_MAJOR || vMinor < TSYNC_FILE_VERSION_MINOR)
+        return std::unexpected(std::format("'{}' uses the unsupported tsync format {}.{}.", fname, vMajor, vMinor));
+
+    // creation time
+    if (!need(8))
+        return truncatedHeaderError();
+    pos += 8;
+
+    const auto skipString = [&]() {
+        if (!need(4))
+            return false;
+        const auto len = bufReadLE<uint32_t>(buf, pos);
+        pos += 4;
+        if (len == 0xFFFFFFFFu)
+            return true; // null string sentinel
+        if (!need(len))
+            return false;
+        pos += len;
+        return true;
+    };
+
+    // module name, collection ID, user data
+    for (int i = 0; i < 3; ++i) {
+        if (!skipString())
+            return truncatedHeaderError();
+    }
+
+    // mode & block size
+    if (!need(2 + 4))
+        return truncatedHeaderError();
+    pos += 2;
+    layout.blockSize = bufReadLE<int32_t>(buf, pos);
+    pos += 4;
+
+    // names, units and data types of both time values
+    size_t entrySize = 0;
+    for (int i = 0; i < 2; ++i) {
+        if (!skipString() || !need(4))
+            return truncatedHeaderError();
+        const auto dtype = static_cast<TSyncFileDataType>(bufReadLE<uint16_t>(buf, pos + 2));
+        pos += 4;
+        const auto dsize = tsyncDataTypeSize(dtype);
+        if (dsize == 0)
+            return std::unexpected(
+                std::format("'{}' uses the unknown time data type {}.", fname, std::to_underlying(dtype)));
+        entrySize += dsize;
+    }
+    layout.entrySize = entrySize;
+    layout.headerFieldsEnd = pos;
+
+    // the writer aligns the header to 8 bytes, then adds a terminator and the header checksum
+    const auto headerTail = tsyncHeaderTail(buf, pos);
+    const auto headerEnd = pos + headerTail.size();
+    if (buf.size() < headerEnd) {
+        // An interrupted header is only plausible if what was written of its end
+        // is exactly what the writer would have written, and nothing follows it
+        if (!std::equal(buf.begin() + static_cast<std::ptrdiff_t>(pos), buf.end(), headerTail.begin()))
+            return std::unexpected(std::format("The header of '{}' is damaged.", fname));
+        layout.headerComplete = false;
+        layout.openBlockOffset = headerEnd;
+        return layout;
+    }
+
+    const auto headerTermPos = headerEnd - 16;
+    if (bufReadLE<uint64_t>(buf, headerTermPos) != TSYNC_FILE_BLOCK_TERM)
+        return std::unexpected(std::format("The header terminator of '{}' is missing.", fname));
+    if (bufReadLE<uint64_t>(buf, headerTermPos + 8) != xxh3Of(buf, 8, headerTermPos - 8))
+        return std::unexpected(std::format("The header checksum of '{}' does not match, the file is damaged.", fname));
+    layout.headerComplete = true;
+
+    // walk all complete blocks
+    pos = headerEnd;
+    const uint64_t blockBytes = layout.blockSize > 0 ? static_cast<uint64_t>(layout.blockSize) * entrySize : 0;
+    while (blockBytes > 0 && buf.size() - pos >= blockBytes + 16) {
+        if (bufReadLE<uint64_t>(buf, pos + blockBytes) != TSYNC_FILE_BLOCK_TERM)
+            return std::unexpected(
+                std::format("Block terminator at offset {} of '{}' is missing, the file is damaged.", pos, fname));
+        if (bufReadLE<uint64_t>(buf, pos + blockBytes + 8) != xxh3Of(buf, pos, blockBytes))
+            return std::unexpected(
+                std::format("Checksum of block at offset {} of '{}' does not match, the file is damaged.", pos, fname));
+        layout.entryCount += static_cast<size_t>(layout.blockSize);
+        pos += blockBytes + 16;
+    }
+    layout.openBlockOffset = pos;
+
+    // what follows is either nothing, a final block closed by the writer, or the entries
+    // of a block that never got its terminator
+    const auto remaining = buf.size() - pos;
+    if (remaining == 0) {
+        layout.finalized = true;
+        return layout;
+    }
+    if (remaining >= 16 && (remaining - 16) % entrySize == 0 && (blockBytes == 0 || remaining - 16 < blockBytes)) {
+        const auto dataLen = remaining - 16;
+        if (bufReadLE<uint64_t>(buf, pos + dataLen) == TSYNC_FILE_BLOCK_TERM
+            && bufReadLE<uint64_t>(buf, pos + dataLen + 8) == xxh3Of(buf, pos, dataLen)) {
+            layout.finalized = true;
+            layout.entryCount += dataLen / entrySize;
+            return layout;
+        }
+    }
+
+    auto entries = remaining / entrySize;
+    if (blockBytes > 0 && entries > static_cast<uint64_t>(layout.blockSize))
+        entries = static_cast<uint64_t>(layout.blockSize); // a full block whose terminator is incomplete
+
+    // The writer may have been interrupted while terminating the last block. If the bytes after
+    // some entry are the start of the terminator and checksum it would have written there, they
+    // are what is left of it, and no entry of their own.
+    for (auto k = entries; k > 1 && remaining - (k - 1) * entrySize < 16; --k) {
+        const auto dataLen = (k - 1) * entrySize;
+        std::vector<char> blockTail;
+        appendRawLE(blockTail, TSYNC_FILE_BLOCK_TERM);
+        appendRawLE(blockTail, xxh3Of(buf, pos, dataLen));
+        if (std::equal(buf.begin() + static_cast<std::ptrdiff_t>(pos + dataLen), buf.end(), blockTail.begin())) {
+            entries = k - 1;
+            break;
+        }
+    }
+
+    layout.openBlockEntries = entries;
+    layout.entryCount += entries;
+    layout.danglingBytes = remaining - entries * entrySize;
+    return layout;
+}
+
+} // namespace
+
+class TimeSyncFileChecker::Private
+{
+public:
+    std::filesystem::path fname;
+    std::optional<TSyncLayout> layout;
+};
+
+TimeSyncFileChecker::TimeSyncFileChecker()
+    : d(std::make_unique<Private>())
+{
+}
+
+TimeSyncFileChecker::~TimeSyncFileChecker() = default;
+
+std::expected<void, std::string> TimeSyncFileChecker::open(const std::filesystem::path &fname)
+{
+    d->fname = fname;
+    d->layout.reset();
+
+    auto buf = readWholeFile(fname);
+    if (!buf)
+        return std::unexpected(buf.error());
+    auto layout = tsyncReadLayout(*buf, fname.string());
+    if (!layout)
+        return std::unexpected(layout.error());
+
+    d->layout = std::move(*layout);
+    return {};
+}
+
+std::expected<void, std::string> TimeSyncFileChecker::finalize()
+{
+    if (!d->layout.has_value())
+        return std::unexpected(std::string("No tsync file was opened successfully, nothing to finalize."));
+
+    // the file may have changed since it was opened, so we look at it again
+    const auto fname = d->fname;
+    d->layout.reset();
+    auto buf = readWholeFile(fname);
+    if (!buf)
+        return std::unexpected(buf.error());
+    auto layout = tsyncReadLayout(*buf, fname.string());
+    if (!layout)
+        return std::unexpected(layout.error());
+    const auto &ti = *layout;
+    if (ti.finalized) {
+        d->layout = std::move(*layout);
+        return {};
+    }
+
+    // everything up to the last complete entry is kept as it is
+    std::vector<char> tail;
+    uint64_t keepBytes = 0;
+    if (!ti.headerComplete) {
+        // the header fields are all there, we only add what is missing of their end
+        keepBytes = buf->size();
+        const auto headerTail = tsyncHeaderTail(*buf, ti.headerFieldsEnd);
+        tail.assign(headerTail.begin() + static_cast<std::ptrdiff_t>(keepBytes - ti.headerFieldsEnd), headerTail.end());
+    } else {
+        const auto openBlockBytes = ti.openBlockEntries * ti.entrySize;
+        keepBytes = ti.openBlockOffset + openBlockBytes;
+        if (ti.openBlockEntries > 0) {
+            appendRawLE(tail, TSYNC_FILE_BLOCK_TERM);
+            appendRawLE(tail, xxh3Of(*buf, ti.openBlockOffset, openBlockBytes));
+        }
+    }
+
+    std::error_code ec;
+    std::filesystem::resize_file(fname, keepBytes, ec);
+    if (ec)
+        return std::unexpected(std::format("Unable to truncate '{}': {}", fname.string(), ec.message()));
+    if (!tail.empty()) {
+        std::ofstream file(fname, std::ios::binary | std::ios::app);
+        file.write(tail.data(), static_cast<std::streamsize>(tail.size()));
+        file.close();
+        if (!file)
+            return std::unexpected(std::format("Unable to write to '{}'.", fname.string()));
+    }
+
+    return open(fname);
+}
+
+std::filesystem::path TimeSyncFileChecker::fileName() const
+{
+    return d->fname;
+}
+
+bool TimeSyncFileChecker::isHeaderComplete() const
+{
+    return d->layout.has_value() && d->layout->headerComplete;
+}
+
+bool TimeSyncFileChecker::isFinalized() const
+{
+    return d->layout.has_value() && d->layout->finalized;
+}
+
+uint64_t TimeSyncFileChecker::fileSize() const
+{
+    return d->layout.has_value() ? d->layout->fileSize : 0;
+}
+
+size_t TimeSyncFileChecker::entryCount() const
+{
+    return d->layout.has_value() ? d->layout->entryCount : 0;
+}
+
+uint64_t TimeSyncFileChecker::danglingBytes() const
+{
+    return d->layout.has_value() ? d->layout->danglingBytes : 0;
 }

@@ -20,6 +20,8 @@
 #pragma once
 
 #include <cstdint>
+#include <expected>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -204,6 +206,76 @@ private:
     std::pair<std::string, std::string> m_timeNames;
     std::pair<TSyncFileTimeUnit, TSyncFileTimeUnit> m_timeUnits;
     std::pair<TSyncFileDataType, TSyncFileDataType> m_timeDTypes;
+};
+
+/**
+ * @brief Check and complete a time-sync (.tsync) file
+ *
+ * A file that was not closed by its writer (because the writing process died)
+ * lacks the terminator and checksum of its last block, and may end in an incomplete
+ * entry. TimeSyncFileReader refuses such files, even though most of their entries are fine.
+ *
+ * This class tells how complete a file is, and can repair an incomplete one so that it
+ * can be read again.
+ */
+class TimeSyncFileChecker
+{
+public:
+    explicit TimeSyncFileChecker();
+    ~TimeSyncFileChecker();
+
+    TimeSyncFileChecker(const TimeSyncFileChecker &) = delete;
+    TimeSyncFileChecker &operator=(const TimeSyncFileChecker &) = delete;
+
+    /**
+     * @brief Check a tsync file, without changing it.
+     *
+     * Returns an error if the file is no tsync file, or if its contents are damaged
+     * in a way that can not be explained by an interrupted write.
+     */
+    std::expected<void, std::string> open(const std::filesystem::path &fname);
+
+    /**
+     * @brief Complete the opened file, if it was not closed by its writer.
+     *
+     * Drops an incomplete entry at the end of the file, and adds the terminator and checksum
+     * of the last block (and of the header, if it was never written). All complete entries
+     * are kept. The file is checked again before it is changed, and the state of the
+     * checker describes the file after the repair.
+     */
+    std::expected<void, std::string> finalize();
+
+    std::filesystem::path fileName() const;
+
+    /**
+     * True if the header was written completely, including its terminator and checksum.
+     */
+    bool isHeaderComplete() const;
+
+    /**
+     * True if the file was closed properly and nothing needs to be repaired.
+     */
+    bool isFinalized() const;
+
+    /**
+     * Size of the file in bytes.
+     */
+    uint64_t fileSize() const;
+
+    /**
+     * Number of complete entries in the file, whether their block was terminated or not.
+     */
+    size_t entryCount() const;
+
+    /**
+     * Number of bytes at the end of the file that belong to no complete entry.
+     * These are dropped when the file is finalized.
+     */
+    uint64_t danglingBytes() const;
+
+private:
+    class Private;
+    std::unique_ptr<Private> d;
 };
 
 } // namespace Syntalos
