@@ -87,6 +87,7 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     app.setApplicationName("Syntalos");
     app.setApplicationVersion(syntalosVersionFull());
+    app.setWindowIcon(QIcon(QStringLiteral(":/icons/appicon")));
 
     // we deliberately do not set an organization, so QSettings
     // and other will use the app name only
