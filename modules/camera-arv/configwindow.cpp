@@ -42,6 +42,27 @@ Q_DECLARE_METATYPE(cv::Mat)
 
 using namespace QArv;
 
+/**
+ * Split a camera feature dump into (feature name, line) pairs, in the order of the dump.
+ *
+ * Comparing dumps by feature name instead of by line position means a camera that gained
+ * or lost features since the settings were saved (e.g. after a firmware or Aravis update)
+ * does not make every following feature look wrong.
+ * Category lines carry no value, so we leave them out.
+ */
+static QList<std::pair<QString, QString>> featureDumpEntries(const QString &dump)
+{
+    QList<std::pair<QString, QString>> entries;
+    for (const auto &rawLine : dump.split('\n')) {
+        const auto line = rawLine.trimmed();
+        if (line.isEmpty() || line.startsWith(QStringLiteral("Category:")))
+            continue;
+        entries.emplace_back(line.section('\t', 0, 0), line);
+    }
+
+    return entries;
+}
+
 ArvConfigWindow::ArvConfigWindow(Syntalos::QuillLogger *logger, QWidget *parent)
     : QMainWindow(parent),
       m_log(logger),
@@ -986,6 +1007,7 @@ void ArvConfigWindow::loadSettings(const QVariantHash &settings, const QByteArra
     QTextStream readBack(&readBack_);
 
     QStringList failures;
+    const auto wantedEntries = featureDumpEntries(wholefile_);
 
     // Try setting features repeatedly, but stop once all values match.
     for (int i = 0; i < 12; i++) {
@@ -994,22 +1016,28 @@ void ArvConfigWindow::loadSettings(const QVariantHash &settings, const QByteArra
         readBack.seek(0);
         wholefile >> camera.get();
         readBack << camera.get();
-        readBack << Qt::endl << Qt::endl;
+        readBack.flush();
+
+        QHash<QString, QString> actualLines;
+        for (const auto &[name, line] : featureDumpEntries(readBack_))
+            actualLines.insert(name, line);
 
         failures.clear();
-        wholefile.seek(0);
-        readBack.seek(0);
-        while (!wholefile.atEnd()) {
-            QString wanted = wholefile.readLine();
-            QString actual = readBack.readLine();
-
-            if (wanted.trimmed().startsWith("DeviceTemperature")) {
+        for (const auto &[name, wanted] : wantedEntries) {
+            if (name.startsWith(QStringLiteral("DeviceTemperature"))) {
                 // Skip temperature-related settings
                 continue;
             }
 
-            if (wanted != actual)
-                failures << wanted.trimmed().replace('\t', ':') + " (was: " + actual.trimmed().replace('\t', ':') + ")";
+            const auto actualIt = actualLines.constFind(name);
+            if (actualIt == actualLines.cend()) {
+                failures << QString(wanted).replace('\t', ':') + " (was: missing)";
+                continue;
+            }
+
+            if (wanted != *actualIt)
+                failures << QString(wanted).replace('\t', ':') + " (was: " + QString(*actualIt).replace('\t', ':')
+                                + ")";
         }
 
         if (failures.isEmpty())
