@@ -39,8 +39,8 @@ namespace fs = std::filesystem;
  * @brief Incrementally write a single Zarr v3 array to a filesystem store.
  *
  * Data is appended in row-major byte layout. The shard's trailing index and
- * zarr.json are checkpointed during the run so a crash-truncated store stays
- * readable by stock zarr-python.
+ * zarr.json are checkpointed after every chunk, so a store that was cut off by
+ * a crash stays readable by stock zarr-python.
  *
  * On I/O failure the array enters a sticky error state (hasError() / errorMessage());
  * subsequent appendBytes() calls become no-ops so the caller can detect the
@@ -100,16 +100,16 @@ public:
     [[nodiscard]] QString errorMessage() const;
 
 private:
-    bool writeChunk(const void *data, int64_t nRows);
+    bool writeChunk(const void *data, int64_t nRows, int64_t validRows = -1);
     bool writeMetadata();
     void writeCheckpoint();
     void setError(const QString &msg);
 
     // Checkpoints so we don't lose Zarr data in a crash (of course, Syntalos never crashes,
-    // but just in case...): Tier-A (index flush): every chunk. Tier-B (zarr.json rewrite):
-    // every kJsonCheckpointEveryChunks chunks OR kJsonCheckpointEverySecs seconds.
-    static constexpr int kMetadataCheckpointMinChunks = 16;
-    static constexpr int kMetadataCheckpointMinSecs = 30;
+    // but just in case...): After every chunk, the shard index is flushed and zarr.json is
+    // replaced to describe exactly the chunks that are in the shard. The two must agree, as
+    // a reader locates the index from the chunk count in zarr.json: A stale zarr.json makes
+    // it read the wrong index entries, and return misplaced data without any error.
 
     QString m_arrayDir;
     DType m_dtype;
@@ -139,8 +139,6 @@ private:
     int64_t m_chunkIdx;
 
     // Tier-B checkpoint tracking
-    int64_t m_chunksSinceMeta;
-    std::chrono::steady_clock::time_point m_lastMetaCheckpoint;
 
     // Reusable destination buffer for ZSTD output, sized once in open() to
     // ZSTD_compressBound(chunkBytes). Avoids per-chunk malloc/free churn.

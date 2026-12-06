@@ -23,6 +23,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <algorithm>
 #include <utility>
 
 using namespace Syntalos;
@@ -44,8 +45,6 @@ ZarrV3Array::ZarrV3Array(
       m_shardOffset(0),
       m_totalRows(0),
       m_chunkIdx(0),
-      m_chunksSinceMeta(0),
-      m_lastMetaCheckpoint(std::chrono::steady_clock::now()),
       m_hasError(false)
 {
     // I am lazy... We can add proper portability later, if we ever need it.
@@ -117,10 +116,13 @@ std::expected<void, QString> ZarrV3Array::open()
     const size_t chunkBytes = static_cast<size_t>(m_chunkSize) * m_nCols * m_typeSize;
     m_compressedScratch.resize(ZSTD_compressBound(chunkBytes));
 
-    m_chunksSinceMeta = 0;
-    m_lastMetaCheckpoint = std::chrono::steady_clock::now();
     m_hasError = false;
     m_errorMessage.clear();
+
+    // describe the (still empty) array right away, so its data type and layout
+    // are known even if we never get to write a single chunk
+    if (!writeMetadata())
+        return std::unexpected(QStringLiteral("Failed to write Zarr array metadata in: ") + m_arrayDir);
 
     return {};
 }
@@ -187,8 +189,7 @@ bool ZarrV3Array::finalize()
             const int64_t prevTotalRows = m_totalRows;
             const int64_t prevChunkIdx = m_chunkIdx;
 
-            const int64_t trueTotal = m_totalRows + remainingRows;
-            if (!writeChunk(paddedChunk.data(), m_chunkSize)) {
+            if (!writeChunk(paddedChunk.data(), m_chunkSize, remainingRows)) {
                 // Final-chunk write failed. Roll the shard back to the previous
                 // checkpoint. The on-disk store is left at the last successful Tier-A/B
                 // checkpoint.
@@ -217,7 +218,6 @@ bool ZarrV3Array::finalize()
                 m_indexBuffer.clear();
                 return false;
             }
-            m_totalRows = trueTotal; // correct back to actual row count
         }
     }
 
@@ -239,8 +239,7 @@ bool ZarrV3Array::finalize()
     }
     m_indexBuffer.clear();
 
-    // Force a zarr.json rewrite with the final, corrected m_totalRows
-    // (which may differ from what the last Tier-B checkpoint wrote).
+    // Write zarr.json once more, now that the shard is closed.
     if (!writeMetadata()) {
         setError(QStringLiteral("Failed to write final Zarr array metadata"));
         return false;
@@ -272,7 +271,13 @@ void ZarrV3Array::setError(const QString &msg)
     m_errorMessage = msg;
 }
 
-bool ZarrV3Array::writeChunk(const void *data, int64_t nRows)
+/**
+ * Compress and append one chunk of @p nRows rows to the shard.
+ *
+ * If the chunk was padded to its full size, @p validRows is the amount
+ * of rows in it that actually hold data.
+ */
+bool ZarrV3Array::writeChunk(const void *data, int64_t nRows, int64_t validRows)
 {
     if (!m_shardFile.isOpen()) {
         setError(QStringLiteral("writeChunk called with shard file closed"));
@@ -306,7 +311,7 @@ bool ZarrV3Array::writeChunk(const void *data, int64_t nRows)
     m_indexBuffer.insert(m_indexBuffer.end(), lengthBytes, lengthBytes + sizeof(uint64_t));
 
     m_shardOffset += csize;
-    m_totalRows += nRows;
+    m_totalRows += (validRows >= 0) ? validRows : nRows;
     m_chunkIdx++;
 
     writeCheckpoint();
@@ -337,19 +342,9 @@ void ZarrV3Array::writeCheckpoint()
         }
     }
 
-    // Tier B: rewrite zarr.json every kMetadataCheckpointMinChunks chunks or
-    // kMetadataCheckpointMinSecs seconds, whichever comes first.
-    ++m_chunksSinceMeta;
-    const auto now = std::chrono::steady_clock::now();
-    const auto elapsedSecs = std::chrono::duration_cast<std::chrono::seconds>(now - m_lastMetaCheckpoint).count();
-    if (m_chunksSinceMeta >= kMetadataCheckpointMinChunks || elapsedSecs >= kMetadataCheckpointMinSecs) {
-        if (!writeMetadata()) {
-            setError(QStringLiteral("Failed to write Zarr array metadata"));
-            return;
-        }
-        m_chunksSinceMeta = 0;
-        m_lastMetaCheckpoint = now;
-    }
+    // Tier B: make zarr.json describe the chunk that we just added to the index
+    if (!writeMetadata())
+        setError(QStringLiteral("Failed to write Zarr array metadata"));
 }
 
 bool ZarrV3Array::writeMetadata()
@@ -394,9 +389,10 @@ bool ZarrV3Array::writeMetadata()
 
     // Outer chunk grid: one shard per array.  The shard shape must be at least
     // as large as the array shape.  We use m_chunkIdx * m_chunkSize which is
-    // the zero-padded total (>= m_totalRows).
+    // the zero-padded total (>= m_totalRows). An array without any data still
+    // needs a valid (non-zero) chunk shape.
     QJsonArray outerChunkShape;
-    outerChunkShape.append(static_cast<qint64>(m_chunkIdx * m_chunkSize));
+    outerChunkShape.append(static_cast<qint64>(std::max<int64_t>(m_chunkIdx, 1) * m_chunkSize));
     if (m_nCols > 1)
         outerChunkShape.append(static_cast<qint64>(m_nCols));
 
@@ -477,11 +473,29 @@ bool ZarrV3Array::writeMetadata()
     if (!m_attributes.isEmpty())
         meta["attributes"] = m_attributes;
 
-    QFile f(m_arrayDir + "/zarr.json");
+    // Replace the file in one step, so a reader (or a crash) never sees a partial document.
+    // We deliberately do not sync it to disk: This runs once per chunk, and guarding against
+    // a dying process is all we are after here.
+    const QString metaFname = m_arrayDir + "/zarr.json";
+    const QString tmpFname = metaFname + ".tmp";
+    const auto jsonData = QJsonDocument(meta).toJson();
+
+    QFile f(tmpFname);
     if (!f.open(QIODevice::WriteOnly))
         return false;
-    f.write(QJsonDocument(meta).toJson());
+    if (f.write(jsonData) != jsonData.size()) {
+        f.close();
+        QFile::remove(tmpFname);
+        return false;
+    }
     f.close();
+
+    std::error_code ec;
+    fs::rename(tmpFname.toStdString(), metaFname.toStdString(), ec);
+    if (ec) {
+        QFile::remove(tmpFname);
+        return false;
+    }
     return true;
 }
 
