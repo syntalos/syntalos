@@ -19,6 +19,7 @@
 
 #include "edlstorage.h"
 
+#include <atomic>
 #include <fnmatch.h>
 #include <algorithm>
 #include <chrono>
@@ -155,7 +156,12 @@ public:
     std::vector<EDLDataFile> auxDataFiles;
     std::map<std::string, MetaValue> attrs;
 
-    bool isDetached = false;
+    // set while a provisional snapshot of the unit is written
+    bool provisional = false;
+    EDLUnit::ScanPattern pendingDataScan;
+    std::vector<EDLUnit::ScanPattern> pendingAuxDataScans;
+
+    std::atomic_bool isDetached = false;
     mutable std::mutex mutex;
 };
 
@@ -356,6 +362,27 @@ std::expected<void, std::string> EDLUnit::validate(bool recursive)
     return {};
 }
 
+std::expected<void, std::string> EDLUnit::saveProvisional()
+{
+    if (isDetached())
+        return {};
+    if (rootPath().empty())
+        return std::unexpected("Unable to save experiment data: No root directory is set.");
+
+    {
+        const std::lock_guard<std::mutex> lock(d->mutex);
+        d->provisional = true;
+    }
+    auto r = saveManifest();
+    if (r)
+        r = saveAttributes();
+    {
+        const std::lock_guard<std::mutex> lock(d->mutex);
+        d->provisional = false;
+    }
+    return r;
+}
+
 void EDLUnit::setObjectKind(const EDLUnitKind &kind)
 {
     d->objectKind = kind;
@@ -372,19 +399,31 @@ void EDLUnit::setDataObjects(std::optional<EDLDataFile> dataFile, const std::vec
     d->auxDataFiles = auxDataFiles;
 }
 
+void EDLUnit::setPendingScanPatterns(const ScanPattern &dataPattern, const std::vector<ScanPattern> &auxDataPatterns)
+{
+    const std::lock_guard<std::mutex> lock(d->mutex);
+    d->pendingDataScan = dataPattern;
+    d->pendingAuxDataScans = auxDataPatterns;
+}
+
 std::string EDLUnit::serializeManifest()
 {
     const std::lock_guard<std::mutex> lock(d->mutex);
     toml::table document;
 
-    if (!d->timeCreated.has_value()) {
-        // set default creation time, with second-resolution
-        d->timeCreated = edlCurrentDateTime();
+    // default creation time is now, with second-resolution
+    const auto timeCreated = d->timeCreated.has_value() ? *d->timeCreated : edlCurrentDateTime();
+    if (!d->provisional) {
+        // A provisional snapshot is written when the recording starts, and must not
+        // decide on the creation time that the final metadata will carry.
+        d->timeCreated = timeCreated;
     }
 
     document.insert("format_version", d->formatVersion);
     document.insert("type", objectKindString());
-    document.insert("time_created", edl::toToml(*d->timeCreated));
+    document.insert("time_created", edl::toToml(timeCreated));
+    if (d->provisional)
+        document.insert("state", "recording");
 
     if (!d->collectionId.isEmpty())
         document.insert("collection_id", d->collectionId.toHex());
@@ -407,19 +446,36 @@ std::string EDLUnit::serializeManifest()
         document.insert("authors", std::move(authorsArr));
     }
 
-    if (d->dataFile.has_value() && !d->dataFile->parts.empty()) {
+    // files that we will only find by scanning for them once all data is written
+    const auto createScanPatternSection = [](const ScanPattern &scan) {
+        toml::table dataTab;
+        if (!scan.second.empty())
+            dataTab.insert("summary", scan.second);
+        dataTab.insert("scan_pattern", scan.first);
+        return dataTab;
+    };
+    const bool haveDataScan = d->provisional && !d->pendingDataScan.first.empty();
+    const bool haveAuxDataScans = d->provisional && !d->pendingAuxDataScans.empty();
+
+    if (haveDataScan) {
+        document.insert("data", createScanPatternSection(d->pendingDataScan));
+    } else if (d->dataFile.has_value() && !d->dataFile->parts.empty()) {
         auto dataTab = createManifestFileSection(d->dataFile.value());
         document.insert("data", std::move(dataTab));
     }
 
     // register auxiliary data files (metadata or extra data accompanying the main data files)
-    if (!d->auxDataFiles.empty()) {
+    if (!d->auxDataFiles.empty() || haveAuxDataScans) {
         toml::array auxDataArr;
         for (auto &adf : d->auxDataFiles) {
             if (adf.parts.empty())
                 continue;
             auto dataTab = createManifestFileSection(adf);
             auxDataArr.push_back(dataTab);
+        }
+        if (haveAuxDataScans) {
+            for (const auto &scan : d->pendingAuxDataScans)
+                auxDataArr.push_back(createScanPatternSection(scan));
         }
         document.insert("data_aux", std::move(auxDataArr));
     }
@@ -463,9 +519,9 @@ std::expected<void, std::string> EDLUnit::saveManifest()
 std::expected<void, std::string> EDLUnit::saveAttributes()
 {
     // do nothing if we have no user-defined attributes to save
-    if (d->attrs.empty())
-        return {};
     const auto attrStr = serializeAttributes();
+    if (attrStr.empty())
+        return {};
 
     const auto p = path();
     std::error_code ec;
@@ -611,6 +667,40 @@ std::expected<void, std::string> EDLDataset::save()
     if (!r)
         return r;
     return saveAttributes();
+}
+
+std::expected<void, std::string> EDLDataset::saveProvisional()
+{
+    if (rootPath().empty())
+        return std::unexpected("Unable to save dataset: No root directory is set.");
+
+    {
+        const std::lock_guard<std::mutex> lock(d->mutex);
+
+        // Files that are found by a scan pattern may not exist yet, or more of them may
+        // appear later. We therefore store the patterns, and do not resolve them.
+        std::vector<ScanPattern> auxScans;
+        auxScans.reserve(d->auxDataScanPatterns.size());
+        for (const auto &[pattern, adf] : d->auxDataScanPatterns)
+            auxScans.emplace_back(pattern, adf.summary);
+
+        std::vector<EDLDataFile> auxVec;
+        auxVec.reserve(d->auxFiles.size());
+        for (const auto &[k, adf] : d->auxFiles) {
+            // skip the results of an earlier scan, the pattern covers them
+            if (d->auxDataScanPatterns.contains(k))
+                continue;
+            auxVec.push_back(adf);
+        }
+
+        const bool haveDataScan = !d->dataScanPattern.first.empty();
+        setDataObjects(haveDataScan ? std::nullopt : std::optional<EDLDataFile>(d->dataFile), auxVec);
+        setPendingScanPatterns(
+            haveDataScan ? ScanPattern(d->dataScanPattern.first, d->dataScanPattern.second.summary) : ScanPattern{},
+            auxScans);
+    }
+
+    return EDLUnit::saveProvisional();
 }
 
 bool EDLDataset::isEmpty() const
@@ -768,6 +858,9 @@ std::vector<std::string> EDLDataset::findFilesByPattern(const std::string &wildc
         if (!entry.is_regular_file())
             continue;
         const auto fname = entry.path().filename().string();
+        // the metadata of the dataset itself is never part of its data
+        if (fname == "manifest.toml" || fname == "attributes.toml")
+            continue;
         if (::fnmatch(wildcard.c_str(), fname.c_str(), 0) == 0)
             files.push_back(fname);
     }
@@ -943,6 +1036,32 @@ std::expected<void, std::string> EDLGroup::save()
     }
 
     return EDLUnit::save();
+}
+
+std::expected<void, std::string> EDLGroup::saveProvisional()
+{
+    if (rootPath().empty())
+        return std::unexpected("Unable to save experiment data: No root directory is set.");
+
+    if (auto r = validate(false); !r)
+        return r;
+
+    std::vector<std::shared_ptr<EDLUnit>> snap;
+    {
+        const std::lock_guard<std::mutex> lock(d->mutex);
+        snap = d->children;
+    }
+
+    for (const auto &obj : snap) {
+        // externally-owned nodes are saved by their owning worker process
+        if (obj->isDetached() || obj->parent() != this)
+            continue;
+        auto r = obj->saveProvisional();
+        if (!r)
+            return std::unexpected(std::format("Saving of '{}' failed: {}", obj->name(), r.error()));
+    }
+
+    return EDLUnit::saveProvisional();
 }
 
 std::expected<void, std::string> EDLGroup::validate(bool recursive)

@@ -172,16 +172,35 @@ public:
     virtual std::expected<void, std::string> save();
     virtual std::expected<void, std::string> validate(bool recursive = true);
 
+    /**
+     * @brief Save a provisional snapshot of the metadata, while data is still being recorded.
+     *
+     * The manifest written by this function carries a `state = 'recording'` entry, which marks
+     * the unit as incomplete. A later save() replaces the snapshot with the final metadata.
+     * If that never happens (because the process writing the data died), the snapshot is what
+     * allows the recording to be completed afterwards.
+     *
+     * Data that is registered via a scan pattern can not be listed as long as it is
+     * being written, so the pattern itself is stored in the manifest instead.
+     */
+    virtual std::expected<void, std::string> saveProvisional();
+
     std::string serializeManifest();
     std::string serializeAttributes();
 
 protected:
+    /**
+     * A pattern to find data files by, with the summary text for the found data.
+     */
+    using ScanPattern = std::pair<std::string, std::string>;
+
     void setObjectKind(const EDLUnitKind &kind);
     void setParent(EDLUnit *parent);
 
     virtual void setRootPath(const fs::path &root);
 
     void setDataObjects(std::optional<EDLDataFile> dataFile, const std::vector<EDLDataFile> &auxDataFiles = {});
+    void setPendingScanPatterns(const ScanPattern &dataPattern, const std::vector<ScanPattern> &auxDataPatterns = {});
 
     std::expected<void, std::string> saveManifest();
     std::expected<void, std::string> saveAttributes();
@@ -214,6 +233,7 @@ public:
     EDLDataset &operator=(const EDLDataset &) = delete;
 
     std::expected<void, std::string> save() override;
+    std::expected<void, std::string> saveProvisional() override;
 
     bool isEmpty() const;
 
@@ -311,6 +331,7 @@ public:
         EDLCreateFlag flag = EDLCreateFlag::OPEN_ONLY);
 
     std::expected<void, std::string> save() override;
+    std::expected<void, std::string> saveProvisional() override;
     std::expected<void, std::string> validate(bool recursive = true) override;
 
 private:

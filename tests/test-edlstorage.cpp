@@ -187,6 +187,106 @@ private slots:
         QCOMPARE(topCameraParts[0].toHash().value("fname").toString(), QStringLiteral("camera-video.mkv"));
     }
 
+    void runEDLProvisionalSave()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        auto collection = std::make_unique<EDLCollection>("crashy-experiment");
+        collection->setRootPath(dir.path().toStdString());
+        collection->setGeneratorId("UnitTest");
+        collection->insertAttribute("subject_id", MetaValue{"Morty"});
+
+        auto dsetFiles = collection->datasetByName("files", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        dsetFiles->setDataFile("values.csv", "Some values");
+        QVERIFY(dsetFiles->addAuxDataFile("values.tsync", "ts", "Timestamps").has_value());
+        dsetFiles->insertAttribute("sample_rate", MetaValue{2000});
+
+        auto dsetScan = collection->datasetByName("scanned", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        dsetScan->setDataScanPattern("*.rhd", "Electrophysiology data");
+        dsetScan->addAuxDataScanPattern("*.tsync", "Timestamp synchronization information");
+
+        auto vidGroup = collection->groupByName("videos", EDLCreateFlag::CREATE_OR_OPEN).value_or(nullptr);
+        auto dsetCam = vidGroup->datasetByName("camera", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        dsetCam->addDataFilePart("camera.mkv");
+
+        const auto collectionPath = dir.path() + QStringLiteral("/crashy-experiment");
+        const auto scannedPath = collectionPath + QStringLiteral("/scanned");
+        const auto filesPath = collectionPath + QStringLiteral("/files");
+
+        auto res = collection->saveProvisional();
+        QVERIFY2(res.has_value(), res.has_value() ? "" : res.error().c_str());
+
+        // every unit is marked as being recorded
+        QString err;
+        for (const auto &unitPath : {
+                 collectionPath,
+                 filesPath,
+                 scannedPath,
+                 collectionPath + QStringLiteral("/videos"),
+                 collectionPath + QStringLiteral("/videos/camera"),
+             }) {
+            const auto manifest = parseTomlFile(unitPath + QStringLiteral("/manifest.toml"), err);
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            QCOMPARE(manifest.value("state").toString(), QStringLiteral("recording"));
+        }
+
+        const auto collectionAttrs = parseTomlFile(collectionPath + QStringLiteral("/attributes.toml"), err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(collectionAttrs.value("subject_id").toString(), QStringLiteral("Morty"));
+        const auto filesAttrs = parseTomlFile(filesPath + QStringLiteral("/attributes.toml"), err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(filesAttrs.value("sample_rate").toInt(), 2000);
+
+        // explicitly registered files are listed, even though they may not exist yet
+        auto manifest = parseTomlFile(filesPath + QStringLiteral("/manifest.toml"), err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        auto parts = manifest.value("data").toHash().value("parts").toList();
+        QCOMPARE(parts.size(), 1);
+        QCOMPARE(parts[0].toHash().value("fname").toString(), QStringLiteral("values.csv"));
+        auto auxList = manifest.value("data_aux").toList();
+        QCOMPARE(auxList.size(), 1);
+        QCOMPARE(
+            auxList[0].toHash().value("parts").toList()[0].toHash().value("fname").toString(),
+            QStringLiteral("values.tsync"));
+
+        // scan patterns are stored as-is
+        manifest = parseTomlFile(scannedPath + QStringLiteral("/manifest.toml"), err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(manifest.value("data").toHash().value("scan_pattern").toString(), QStringLiteral("*.rhd"));
+        QCOMPARE(manifest.value("data").toHash().value("summary").toString(), QStringLiteral("Electrophysiology data"));
+        QVERIFY(!manifest.value("data").toHash().contains("parts"));
+        auxList = manifest.value("data_aux").toList();
+        QCOMPARE(auxList.size(), 1);
+        QCOMPARE(auxList[0].toHash().value("scan_pattern").toString(), QStringLiteral("*.tsync"));
+
+        // the recording produces its files, and is then saved for good
+        for (const auto &fname : {"a_1.rhd", "a_2.rhd", "a.tsync"}) {
+            QFile f(scannedPath + QStringLiteral("/") + QString::fromUtf8(fname));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("data");
+        }
+        res = collection->save();
+        QVERIFY2(res.has_value(), res.has_value() ? "" : res.error().c_str());
+
+        manifest = parseTomlFile(collectionPath + QStringLiteral("/manifest.toml"), err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QVERIFY(!manifest.contains("state"));
+
+        manifest = parseTomlFile(scannedPath + QStringLiteral("/manifest.toml"), err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QVERIFY(!manifest.contains("state"));
+        QVERIFY(!manifest.value("data").toHash().contains("scan_pattern"));
+        parts = manifest.value("data").toHash().value("parts").toList();
+        QCOMPARE(parts.size(), 2);
+        QCOMPARE(parts[0].toHash().value("fname").toString(), QStringLiteral("a_1.rhd"));
+        auxList = manifest.value("data_aux").toList();
+        QCOMPARE(auxList.size(), 1);
+        QCOMPARE(
+            auxList[0].toHash().value("parts").toList()[0].toHash().value("fname").toString(),
+            QStringLiteral("a.tsync"));
+    }
+
     void runUtilsSortTest()
     {
         std::vector<std::string>
