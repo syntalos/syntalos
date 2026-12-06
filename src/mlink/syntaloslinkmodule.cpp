@@ -49,6 +49,11 @@ SyntalosLinkModule::SyntalosLinkModule(SyntalosLink *slink)
     });
 
     m_slink->setPrepareRunCallback([this]() {
+        // The default dataset belongs to the EDL tree of a single run. Handing out
+        // the one of the previous run would place its data in the old run's directory,
+        // where nothing ever saves its metadata.
+        d->defaultDataset.reset();
+
         if (!prepare()) {
             if (m_slink->state() != ModuleState::ERROR)
                 raiseError("Module preparation failed.");

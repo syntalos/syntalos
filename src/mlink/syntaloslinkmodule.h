@@ -111,7 +111,7 @@ protected:
      * @brief Create (or return cached) the default dataset for this module.
      *
      * Uses MUST_CREATE semantics; fails if the name is already taken in the assigned root group.
-     * The result is cached: repeated calls with the same name return the same dataset.
+     * The result is cached for the current run: repeated calls return the same dataset.
      *
      * @param preferredName Dataset name; defaults to the module name if empty.
      */
