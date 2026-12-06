@@ -1,5 +1,5 @@
 /**
- * Copyright (C) 2016-2024 Matthias Klumpp <matthias@tenstral.net>
+ * Copyright (C) 2016-2026 Matthias Klumpp <matthias@tenstral.net>
  *
  * Licensed under the GNU Lesser General Public License Version 3
  *
@@ -716,6 +716,13 @@ ModuleCategories VideoRecorderModuleInfo::categories() const
 QString VideoRecorderModuleInfo::storageGroupName() const
 {
     return QStringLiteral("videos");
+}
+
+QColor VideoRecorderModuleInfo::color() const
+{
+    // the main hue of the icon would be a shade of blue, but we set it to a reddish
+    // purple for nostalgic reasons (and to match our existing screenshots)
+    return QColor::fromString("#835eb4");
 }
 
 AbstractModule *VideoRecorderModuleInfo::createModule(QObject *parent)

@@ -1,5 +1,5 @@
 /**
- * Copyright (C) 2016-2024 Matthias Klumpp <matthias@tenstral.net>
+ * Copyright (C) 2016-2026 Matthias Klumpp <matthias@tenstral.net>
  *
  * Licensed under the GNU Lesser General Public License Version 3
  *
@@ -32,6 +32,7 @@ public:
     QString name() const final;
     QString description() const final;
     ModuleCategories categories() const final;
+    QColor color() const final;
     QString storageGroupName() const final;
     AbstractModule *createModule(QObject *parent = nullptr) final;
 };
