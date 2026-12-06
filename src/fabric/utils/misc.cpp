@@ -31,6 +31,7 @@
 #include <QFileInfo>
 #include <QRandomGenerator>
 #include <QStandardPaths>
+#include <QRegularExpression>
 #include <QThread>
 #include <QTime>
 #include <QProcessEnvironment>
@@ -102,6 +103,33 @@ QStringList qStringSplitLimit(const QString &str, const QChar &sep, int maxSplit
     if (start != str.size())
         list.append(str.mid(start));
     return list;
+}
+
+QString stripHtml(const QString &html)
+{
+    using RE = QRegularExpression;
+    static const RE reHeadStyle(
+        QStringLiteral("<(head|style)\\b[^>]*>.*?</\\1\\s*>"),
+        RE::CaseInsensitiveOption | RE::DotMatchesEverythingOption);
+    static const RE reBr(QStringLiteral("<br\\s*/?>"), RE::CaseInsensitiveOption);
+    static const RE reBlockEnd(QStringLiteral("</(p|div|li|h[1-6])\\s*>"), RE::CaseInsensitiveOption);
+    static const RE reTag(QStringLiteral("<[^>]*>"));
+
+    QString text = html;
+    text.remove(reHeadStyle);                 // drop CSS/metadata blocks
+    text.replace(reBr, QStringLiteral("\n")); // <br>, <br/>, <br />
+    text.replace(reBlockEnd, QStringLiteral("\n"));
+    text.remove(reTag); // everything else
+
+    // Decode common entities. &amp; goes last so "&amp;lt;" doesn't become "<"
+    text.replace(QStringLiteral("&lt;"), QStringLiteral("<"))
+        .replace(QStringLiteral("&gt;"), QStringLiteral(">"))
+        .replace(QStringLiteral("&quot;"), QStringLiteral("\""))
+        .replace(QStringLiteral("&#39;"), QStringLiteral("'"))
+        .replace(QStringLiteral("&nbsp;"), QStringLiteral(" "))
+        .replace(QStringLiteral("&amp;"), QStringLiteral("&"));
+
+    return text;
 }
 
 /**

@@ -1417,22 +1417,45 @@ bool Engine::run(const Uuid &recordIdOverride)
     // safeguard against accidental data removals
     QDir deDir(d->exportDir);
     if (deDir.exists()) {
+        // A recording that was never finished (because we crashed during the run) is marked as such
+        // in its manifest. Its data can usually be recovered, so we want to be extra clear about what
+        // is going to happen to it.
+        QString parseError;
+        const auto oldManifest = parseTomlFile(QStringLiteral("%1/manifest.toml").arg(d->exportDir), parseError);
+        const bool oldRunIncomplete = parseError.isEmpty()
+                                      && oldManifest.value(QStringLiteral("state")).toString()
+                                             == QStringLiteral("recording");
+
         if (!d->alwaysOverrideExportDir) {
-            const bool deleteData = askYesNoQuestion(
-                d->parentWidget,
-                QStringLiteral("Existing data found - Continue anyway?"),
-                QStringLiteral(
-                    "The directory '%1' already contains data (likely from a previous run). "
-                    "If you continue, the old data will be deleted. Continue and delete data?")
-                    .arg(d->exportDir));
+            bool deleteData;
+            if (oldRunIncomplete)
+                deleteData = askYesNoQuestion(
+                    d->parentWidget,
+                    QStringLiteral("Unfinished recording found - Delete it?"),
+                    QStringLiteral(
+                        "<html>The directory '%1' contains a recording that was never finished, most likely because "
+                        "Syntalos crashed during the run. Its data can usually still be recovered.<br/>"
+                        "If you continue, <b>this data will be deleted for good</b>.<br/>"
+                        "Continue and delete the unfinished recording?")
+                        .arg(d->exportDir));
+            else
+                deleteData = askYesNoQuestion(
+                    d->parentWidget,
+                    QStringLiteral("Existing data found - Continue anyway?"),
+                    QStringLiteral(
+                        "<html>The directory '%1' already contains data (likely from a previous run of this "
+                        "experiment).<br/>"
+                        "If you continue, <b>the existing data will be deleted</b>. Continue and delete existing data?")
+                        .arg(d->exportDir));
             if (!deleteData)
                 return false;
         } else {
             LOG_WARNING(
                 d->log,
                 "Overriding existing export directory \"{}\" without asking, because 'always override' setting is "
-                "enabled.",
-                d->exportDir);
+                "enabled.{}",
+                d->exportDir,
+                oldRunIncomplete ? " The directory contained a recording that was never finished." : "");
         }
 
         emitStatusMessage(QStringLiteral("Removing data from an old run..."));

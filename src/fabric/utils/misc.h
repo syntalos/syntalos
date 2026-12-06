@@ -79,6 +79,11 @@ QStringList qStringSplitLimit(
     Qt::CaseSensitivity cs = Qt::CaseSensitive);
 
 /**
+ * String basic HTML (e.g. used for Qt text formatting) from a string to return it as plain text.
+ */
+QString stripHtml(const QString &html);
+
+/**
  * @brief Return the complete current Syntalos version number.
  */
 QString syntalosVersionFull();

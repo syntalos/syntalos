@@ -23,6 +23,7 @@
 #include <atomic>
 
 #include "logging.h"
+#include "utils/misc.h"
 
 namespace Syntalos
 {
@@ -68,7 +69,7 @@ bool askYesNoQuestion(QWidget *parent, const QString &title, const QString &ques
             uiLogger(),
             "{}: {} - Answered with '{}' (non-interactive mode)",
             title,
-            question,
+            stripHtml(question),
             nonInteractiveAnswer ? "yes" : "no");
         return nonInteractiveAnswer;
     }
