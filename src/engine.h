@@ -263,6 +263,12 @@ private:
     void startResourceMonitoring(QList<AbstractModule *> activeModules, const QString &exportDirPath);
     void stopResourceMonitoring();
 
+    MetaStringMap describeExperiment(
+        std::shared_ptr<EDLCollection> storageCollection,
+        const QList<AbstractModule *> &activeModules);
+    void saveProvisionalExperimentMetadata(
+        std::shared_ptr<EDLCollection> storageCollection,
+        const QList<AbstractModule *> &activeModules);
     bool finalizeExperimentMetadata(
         std::shared_ptr<EDLCollection> storageCollection,
         qint64 finishTimestamp,

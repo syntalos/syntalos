@@ -293,6 +293,9 @@ static constexpr int MEM_CHECK_INTERVAL_FAST_MSEC = 1000;
 static constexpr int DISK_CHECK_INTERVAL_MSEC = 60 * 1000;
 static constexpr int DISK_CHECK_INTERVAL_FAST_MSEC = 10 * 1000;
 
+// delay after the start of a run, before we save a provisional snapshot of the experiment metadata
+static constexpr int PROVISIONAL_METADATA_SAVE_DELAY_MSEC = 10 * 1000;
+
 // Subscription queue lengths are sampled often (only a couple of atomic loads per connection)
 // to track the peak backlog for the run statistics, but the heat level with its trend logic is
 // only evaluated every few samples so that its growth thresholds keep their meaning.
@@ -1872,6 +1875,70 @@ void Engine::stopResourceMonitoring()
     LOG_INFO(d->log, "Stopped monitoring system resources.");
 }
 
+/**
+ * Set the metadata of an experiment that is known before any data was recorded.
+ *
+ * @returns The attributes describing the experiment, for the caller to extend.
+ */
+MetaStringMap Engine::describeExperiment(
+    std::shared_ptr<EDLCollection> storageCollection,
+    const QList<AbstractModule *> &activeModules)
+{
+    storageCollection->setTimeCreated(edlCurrentDateTime());
+
+    storageCollection->setGeneratorId(
+        QStringLiteral("%1 %2").arg(QCoreApplication::applicationName(), syntalosVersionFull()).toStdString());
+    if (d->experimenter.isValid() && storageCollection->authors().empty())
+        storageCollection->addAuthor(d->experimenter);
+
+    MetaStringMap attrs;
+    attrs["collection_name"] = d->exportName.toStdString();
+    attrs["subject_id"] = d->testSubject.id.isEmpty() ? std::string() : d->testSubject.id.toStdString();
+    attrs["subject_group"] = d->testSubject.group.isEmpty() ? std::string() : d->testSubject.group.toStdString();
+    attrs["subject_comment"] = d->testSubject.comment.isEmpty() ? std::string() : d->testSubject.comment.toStdString();
+
+    attrs["machine_node"] = QStringLiteral("%1 [%2 %3]")
+                                .arg(d->sysInfo->machineHostName(), d->sysInfo->osId(), d->sysInfo->osVersion())
+                                .toStdString();
+
+    if (!d->nextRunComment.isEmpty() && !d->runIsEphemeral)
+        attrs["user_comment"] = d->nextRunComment.toStdString();
+
+    MetaArray attrModList;
+    for (auto &mod : activeModules) {
+        MetaStringMap info;
+        info["id"] = mod->id().toStdString();
+        info["name"] = mod->name().toStdString();
+        attrModList.push_back(info);
+    }
+    attrs["modules"] = attrModList;
+
+    return attrs;
+}
+
+/**
+ * Write the metadata that we have when a run starts, marked as provisional.
+ *
+ * All metadata is written for good when a run has ended. If we never get there (because
+ * we crashed, or the machine lost power), the recorded data would be left without any
+ * description of what it is. This snapshot is what the data can be recovered with then.
+ *
+ * This is called from the main thread while the modules are running.
+ */
+void Engine::saveProvisionalExperimentMetadata(
+    std::shared_ptr<EDLCollection> storageCollection,
+    const QList<AbstractModule *> &activeModules)
+{
+    auto attrs = describeExperiment(storageCollection, activeModules);
+    for (const auto &[k, v] : d->extraRunAttrs)
+        attrs.insert_or_assign(k, v);
+    storageCollection->setAttributes(attrs);
+
+    const auto res = storageCollection->saveProvisional();
+    if (!res.has_value())
+        LOG_WARNING(d->log, "Unable to save provisional experiment metadata: {}", res.error());
+}
+
 bool Engine::finalizeExperimentMetadata(
     std::shared_ptr<EDLCollection> storageCollection,
     qint64 finishTimestamp,
@@ -1880,19 +1947,7 @@ bool Engine::finalizeExperimentMetadata(
     emitStatusMessage(QStringLiteral("Writing experiment metadata..."));
 
     // write collection metadata with information about this experiment
-    storageCollection->setTimeCreated(edlCurrentDateTime());
-
-    storageCollection->setGeneratorId(
-        QStringLiteral("%1 %2").arg(QCoreApplication::applicationName(), syntalosVersionFull()).toStdString());
-    if (d->experimenter.isValid())
-        storageCollection->addAuthor(d->experimenter);
-
-    MetaStringMap extraData;
-    extraData["collection_name"] = d->exportName.toStdString();
-    extraData["subject_id"] = d->testSubject.id.isEmpty() ? std::string() : d->testSubject.id.toStdString();
-    extraData["subject_group"] = d->testSubject.group.isEmpty() ? std::string() : d->testSubject.group.toStdString();
-    extraData["subject_comment"] = d->testSubject.comment.isEmpty() ? std::string()
-                                                                    : d->testSubject.comment.toStdString();
+    auto extraData = describeExperiment(storageCollection, activeModules);
     extraData["recording_length_msec"] = finishTimestamp;
 
     extraData["success"] = !d->failed;
@@ -1905,14 +1960,7 @@ bool Engine::finalizeExperimentMetadata(
         extraData["error_messages"] = errorsText.toStdString();
     }
 
-    extraData["machine_node"] = QStringLiteral("%1 [%2 %3]")
-                                    .arg(d->sysInfo->machineHostName(), d->sysInfo->osId(), d->sysInfo->osVersion())
-                                    .toStdString();
-
     if (!d->nextRunComment.isEmpty() && !d->runIsEphemeral) {
-        // add user comment
-        extraData["user_comment"] = d->nextRunComment.toStdString();
-
         // we only remove the comment if the run was a success, as it is very likely
         // the the user will remove the comment and will try again
         if (!d->failed)
@@ -1921,15 +1969,6 @@ bool Engine::finalizeExperimentMetadata(
     // update last run directory
     if (!d->runIsEphemeral)
         d->lastRunExportDir = qstr(storageCollection->path());
-
-    MetaArray attrModList;
-    for (auto &mod : activeModules) {
-        MetaStringMap info;
-        info["id"] = mod->id().toStdString();
-        info["name"] = mod->name().toStdString();
-        attrModList.push_back(info);
-    }
-    extraData["modules"] = attrModList;
 
     for (const auto &[k, v] : d->extraRunAttrs)
         extraData.insert(k, v);
@@ -2950,6 +2989,20 @@ bool Engine::runInternal(const QString &exportDirPath, const Uuid &recordingIdOv
             // run the main loop and process UI events
             // modules may have injected themselves into the UI event loop
             // as well via QTimer callbacks, in case they need to modify UI elements.
+
+            // Leave a description of this experiment on disk, in case we do not make it to the end
+            // of the run. We do this a little while into the run, as many modules only set up their
+            // storage once they are started or have received their first data. This leaves very
+            // short runs uncovered, but there is not much data to lose in those either.
+            QTimer provisionalSaveTimer;
+            provisionalSaveTimer.setSingleShot(true);
+            connect(&provisionalSaveTimer, &QTimer::timeout, this, [this, &storageCollection, &modOrder]() {
+                if (d->running && !d->failed)
+                    saveProvisionalExperimentMetadata(storageCollection, modOrder.start);
+            });
+            if (!d->runIsEphemeral)
+                provisionalSaveTimer.start(PROVISIONAL_METADATA_SAVE_DELAY_MSEC);
+
             while (d->running) {
                 // process modules which want to be explicitly called to process UI events
                 for (auto &mod : callUiEventModules)

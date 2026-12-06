@@ -1493,6 +1493,19 @@ void SyntalosLink::processPendingControl()
                 d->startCb();
             Private::replyDone(*req, true);
         }
+
+        // Leave a provisional description of our local EDL subtree on disk. We save it for good
+        // when we are stopped, but if we die before that, this is what our data can be recovered with.
+        if (d->runInfo.rootGroup) {
+            for (const auto &child : d->runInfo.rootGroup->children()) {
+                if (auto r = child->saveProvisional(); !r)
+                    SY_LOG_WARNING(
+                        logSyLink,
+                        "Failed to save provisional metadata for EDL child '{}': {}",
+                        child->name(),
+                        r.error());
+            }
+        }
     }
 
     // ---- Stop ----
