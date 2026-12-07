@@ -20,7 +20,11 @@
 #include "edlstorage.h"
 
 #include <atomic>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
 #include <fnmatch.h>
+#include <unistd.h>
 #include <algorithm>
 #include <chrono>
 #include <format>
@@ -44,30 +48,85 @@ using namespace Syntalos;
 static const std::string EDL_FORMAT_VERSION = "1";
 
 /**
- * Replace the contents of a file in one step, so it is never left empty or half-written.
+ * Check whether a file name is one of the files a unit's metadata is written to,
+ * including the temporary files used while writing it.
+ */
+static bool isEdlMetadataFilename(const std::string &fname)
+{
+    return fname.starts_with("manifest.toml") || fname.starts_with("attributes.toml");
+}
+
+/**
+ * Flush a file or directory to disk.
+ * Filesystems that can't do that are no error, there is nothing better we can do for them.
+ */
+static bool syncFd(int fd)
+{
+    if (::fsync(fd) == 0)
+        return true;
+    return errno == EINVAL || errno == ENOTSUP;
+}
+
+/**
+ * Replace the contents of a file in one step, so it is never left empty or half-written,
+ * not even if the system loses power right after we are done.
  */
 static std::expected<void, std::string> writeFileAtomic(const fs::path &fname, const std::string &data)
 {
+    // Every writer gets a temporary file of its own, different processes shouldn't save
+    // the same unit, but in case they do, we should be resilient against that.
+    static std::atomic_uint tmpCounter = 0;
     auto tmpFname = fname;
-    tmpFname += ".tmp";
-    {
-        std::ofstream out(tmpFname, std::ios::binary | std::ios::trunc);
-        if (!out)
-            return std::unexpected(std::format("Unable to open '{}' for writing", tmpFname.string()));
-        out << data;
-        out.close();
-        if (!out) {
-            std::error_code ec;
-            fs::remove(tmpFname, ec);
-            return std::unexpected(std::format("Unable to write '{}'", tmpFname.string()));
+    tmpFname += std::format(".{}-{}.tmp", ::getpid(), tmpCounter++);
+
+    const auto failWith = [&](int fd, int err) {
+        if (fd >= 0)
+            ::close(fd);
+        std::error_code ec;
+        fs::remove(tmpFname, ec);
+        return std::unexpected(std::format("Unable to write '{}': {}", tmpFname.string(), std::strerror(err)));
+    };
+
+    const int fd = ::open(tmpFname.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (fd < 0)
+        return failWith(-1, errno);
+
+    size_t written = 0;
+    while (written < data.size()) {
+        const auto r = ::write(fd, data.data() + written, data.size() - written);
+        if (r < 0) {
+            if (errno == EINTR)
+                continue;
+            return failWith(fd, errno);
         }
+        written += static_cast<size_t>(r);
     }
+
+    // the new contents must be on disk before they replace the old ones
+    if (!syncFd(fd))
+        return failWith(fd, errno);
+    if (::close(fd) != 0)
+        return failWith(-1, errno);
+
     std::error_code ec;
     fs::rename(tmpFname, fname, ec);
     if (ec) {
         fs::remove(tmpFname, ec);
         return std::unexpected(std::format("Unable to write '{}': {}", fname.string(), ec.message()));
     }
+
+    // make the new directory entry permanent as well
+    const int dirFd = ::open(fname.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirFd < 0)
+        return std::unexpected(
+            std::format("Unable to open '{}' to flush it: {}", fname.parent_path().string(), std::strerror(errno)));
+    const bool dirSynced = syncFd(dirFd);
+    const auto syncErrno = errno;
+    ::close(dirFd);
+    if (!dirSynced)
+        return std::unexpected(
+            std::format("Unable to flush '{}' to disk: {}", fname.parent_path().string(), std::strerror(syncErrno)));
+
     return {};
 }
 
@@ -1115,8 +1174,7 @@ std::vector<std::string> EDLDataset::findFilesByPattern(const std::string &wildc
             continue;
         const auto fname = entry.path().filename().string();
         // the metadata of the dataset itself is never part of its data
-        if (fname == "manifest.toml" || fname == "attributes.toml" || fname == "manifest.toml.tmp"
-            || fname == "attributes.toml.tmp")
+        if (isEdlMetadataFilename(fname))
             continue;
         if (::fnmatch(wildcard.c_str(), fname.c_str(), 0) == 0)
             files.push_back(fname);

@@ -852,6 +852,46 @@ private slots:
         QVERIFY(!collection->validate().has_value());
     }
 
+    void runEDLMetadataWrites()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        auto collection = std::make_unique<EDLCollection>("writes");
+        collection->setRootPath(dir.path().toStdString());
+        auto dset = collection->datasetByName("data", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        QVERIFY(dset != nullptr);
+        dset->setDataScanPattern("*", "Everything");
+        dset->insertAttribute("rate", MetaValue{int64_t{100}});
+        const auto dsetPath = dset->path();
+        fs::create_directories(dsetPath);
+        std::ofstream(dsetPath / "a.bin") << "data";
+
+        // temporary files of writers that died, also of older Syntalos versions, are never data
+        for (const auto &stale : {"manifest.toml.4242-0.tmp", "attributes.toml.4242-1.tmp", "manifest.toml.tmp"})
+            std::ofstream(dsetPath / stale) << "stale";
+
+        for (int i = 0; i < 2; ++i) {
+            auto r = collection->save();
+            QVERIFY2(r.has_value(), r.has_value() ? "" : r.error().c_str());
+        }
+        QCOMPARE(dset->dataFile().parts.size(), 1UL);
+        QCOMPARE(dset->dataFile().parts[0].filename, std::string("a.bin"));
+
+        // our own temporary files are gone once the metadata is in place
+        size_t tmpFileCount = 0;
+        for (const auto &entry : fs::directory_iterator(dsetPath)) {
+            if (entry.path().string().ends_with(".tmp"))
+                ++tmpFileCount;
+        }
+        QCOMPARE(tmpFileCount, 3UL);
+        auto loaded = EDLCollection::load(collection->path());
+        QVERIFY(loaded.has_value());
+        const auto ldset = (*loaded)->datasetByName("data").value_or(nullptr);
+        QVERIFY(ldset != nullptr);
+        QCOMPARE(ldset->attributes().at("rate"), MetaValue{int64_t{100}});
+    }
+
     void runEDLSaveRobustness()
     {
         QTemporaryDir dir;
@@ -887,7 +927,8 @@ private slots:
             QVERIFY(fs::exists(collectionPath / "group" / "manifest.toml"));
             QVERIFY(fs::exists(collectionPath / "group" / "a-good" / "manifest.toml"));
             QVERIFY(fs::exists(collectionPath / "group" / "c-good" / "manifest.toml"));
-            QVERIFY(!fs::exists(collectionPath / "group" / "a-good" / "manifest.toml.tmp"));
+            for (const auto &entry : fs::directory_iterator(collectionPath / "group" / "a-good"))
+                QVERIFY2(!entry.path().string().ends_with(".tmp"), entry.path().c_str());
         }
 
         // the first of two units with the same name is the one that was saved
