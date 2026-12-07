@@ -906,6 +906,15 @@ private slots:
         const auto ldset = (*loaded)->datasetByName("data").value_or(nullptr);
         QVERIFY(ldset != nullptr);
         QCOMPARE(ldset->attributes().at("rate"), MetaValue{int64_t{100}});
+
+        // attributes that were removed don't stay behind on disk
+        ldset->setAttributes({});
+        auto r = ldset->save();
+        QVERIFY2(r.has_value(), r.has_value() ? "" : r.error().c_str());
+        QVERIFY(!fs::exists(dsetPath / "attributes.toml"));
+        auto reloaded = EDLCollection::load(collection->path());
+        QVERIFY(reloaded.has_value());
+        QVERIFY((*reloaded)->datasetByName("data").value_or(nullptr)->attributes().empty());
     }
 
     void runEDLSaveRobustness()

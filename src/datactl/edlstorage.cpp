@@ -748,12 +748,19 @@ std::expected<void, std::string> EDLUnit::saveManifest()
 
 std::expected<void, std::string> EDLUnit::saveAttributes()
 {
-    // do nothing if we have no user-defined attributes to save
     const auto attrStr = serializeAttributes();
-    if (attrStr.empty())
-        return {};
-
     const auto p = path();
+
+    // without attributes there is no attributes file, so one from earlier must not stay behind
+    if (attrStr.empty()) {
+        std::error_code ec;
+        fs::remove(p / "attributes.toml", ec);
+        if (ec)
+            return std::unexpected(
+                std::format("Unable to remove outdated attributes in '{}': {}", p.string(), ec.message()));
+        return {};
+    }
+
     std::error_code ec;
     fs::create_directories(p, ec);
     if (ec)
