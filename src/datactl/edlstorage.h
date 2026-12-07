@@ -196,6 +196,16 @@ public:
     virtual std::expected<void, std::string> validate(bool recursive = true);
 
     /**
+     * @brief Save this unit, and everything below it.
+     */
+    virtual std::expected<void, std::string> save();
+
+    /**
+     * @brief Save only this unit, but never any of the units below it.
+     */
+    virtual std::expected<void, std::string> saveSelf();
+
+    /**
      * @brief Save a provisional snapshot of the metadata, while data is still being recorded.
      *
      * The manifest written by this function carries a `state = 'recording'` entry, which marks
@@ -224,11 +234,6 @@ protected:
 
     void setDataObjects(std::optional<EDLDataFile> dataFile, const std::vector<EDLDataFile> &auxDataFiles = {});
     void setPendingScanPatterns(const ScanPattern &dataPattern, const std::vector<ScanPattern> &auxDataPatterns = {});
-
-    /**
-     * Save all data for this unit (but not its children).
-     */
-    virtual std::expected<void, std::string> saveSelf();
 
     std::expected<void, std::string> saveManifest();
     std::expected<void, std::string> saveAttributes();
@@ -272,7 +277,7 @@ public:
     EDLDataset(const EDLDataset &) = delete;
     EDLDataset &operator=(const EDLDataset &) = delete;
 
-    std::expected<void, std::string> save();
+    std::expected<void, std::string> saveSelf() override;
     std::expected<void, std::string> saveProvisional() override;
 
     /**
@@ -443,7 +448,7 @@ public:
         const std::string &name,
         EDLCreateFlag flag = EDLCreateFlag::OPEN_ONLY);
 
-    std::expected<void, std::string> save(bool recursive = true);
+    std::expected<void, std::string> save() override;
     std::expected<void, std::string> saveProvisional() override;
     std::expected<void, std::string> validate(bool recursive = true) override;
 

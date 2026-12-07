@@ -1517,10 +1517,14 @@ void SyntalosLink::processPendingControl()
         if (d->stopCb)
             d->stopCb();
 
-        // save local EDL subtree (if any was created during the run)
+        // Save our local EDL subtree (if any was created during the run). The root group only
+        // stands in for a group the engine owns, which may even be the collection itself,
+        // so we must never write its own metadata.
         if (d->runInfo.rootGroup) {
-            if (auto r = d->runInfo.rootGroup->save(true); !r)
-                SY_LOG_ERROR(logSyLink, "Failed to save EDL group: {}", r.error());
+            for (const auto &child : d->runInfo.rootGroup->children()) {
+                if (auto r = child->save(); !r)
+                    SY_LOG_ERROR(logSyLink, "Failed to save EDL child '{}': {}", child->name(), r.error());
+            }
         }
 
         // reset EDL reference, it should no longer be used after stop()

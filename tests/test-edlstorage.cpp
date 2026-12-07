@@ -440,7 +440,7 @@ private slots:
         const auto camMTime = fs::last_write_time(camManifest);
         auto rvideos = (*reloaded)->groupByName("videos").value_or(nullptr);
         rvideos->setState(EDLUnitState::COMPLETE);
-        QVERIFY(rvideos->save(false).has_value());
+        QVERIFY(rvideos->saveSelf().has_value());
         QCOMPARE(fs::last_write_time(camManifest), camMTime);
         QString err;
         const auto videosManifest = parseTomlFile(
@@ -793,6 +793,53 @@ private slots:
         QVERIFY(!r.has_value());
         QVERIFY(r.error().contains("must not be empty"));
         QVERIFY(!collection->validate().has_value());
+    }
+
+    void runEDLSaveRobustness()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto rootPath = fs::path(dir.path().toStdString());
+
+        auto collection = std::make_shared<EDLCollection>("robust");
+        collection->setRootPath(rootPath);
+        const auto collectionPath = rootPath / "robust";
+
+        // a file where a dataset directory should be makes saving that dataset fail
+        fs::create_directories(collectionPath / "group");
+        std::ofstream(collectionPath / "group" / "b-broken") << "in the way";
+        QVERIFY(fs::is_regular_file(collectionPath / "group" / "b-broken"));
+
+        auto group = collection->groupByName("group", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        for (const auto &dsetName : {"a-good", "b-broken", "c-good"}) {
+            auto dset = group->datasetByName(dsetName, EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+            dset->setDataFile("data.bin");
+        }
+
+        // two units with the same name would write into the same directory
+        group->addChild(std::make_shared<EDLDataset>("a-good"));
+
+        for (const bool provisional : {true, false}) {
+            const auto res = provisional ? collection->saveProvisional() : collection->save();
+            QVERIFY(!res.has_value());
+            QVERIFY2(res.error().contains("b-broken"), res.error().c_str());
+            QVERIFY2(res.error().contains("same name"), res.error().c_str());
+
+            // everything else was saved anyway
+            QVERIFY(fs::exists(collectionPath / "manifest.toml"));
+            QVERIFY(fs::exists(collectionPath / "group" / "manifest.toml"));
+            QVERIFY(fs::exists(collectionPath / "group" / "a-good" / "manifest.toml"));
+            QVERIFY(fs::exists(collectionPath / "group" / "c-good" / "manifest.toml"));
+            QVERIFY(!fs::exists(collectionPath / "group" / "a-good" / "manifest.toml.tmp"));
+        }
+
+        // the first of two units with the same name is the one that was saved
+        QString err;
+        const auto manifest = parseTomlFile(
+            QString::fromStdString((collectionPath / "group" / "a-good" / "manifest.toml").string()),
+            err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QVERIFY(manifest.contains("data"));
     }
 
     void runUtilsSortTest()
