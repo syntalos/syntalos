@@ -294,7 +294,8 @@ public:
      * @brief Register the primary data file of this dataset.
      *
      * Only the last component of the given name is used, and it is made safe to use
-     * as file name. If no usable name is left, e.g. for "..", a generic name is used instead.
+     * as file name. If no usable name is left, e.g. for ".." or the name of a metadata file
+     * like "manifest.toml", a generic name is used instead.
      *
      * @return Absolute path to write the data to.
      */
@@ -315,7 +316,7 @@ public:
      *
      * The key groups the parts of an auxiliary data file while they are added
      * with addAuxDataFilePart(). It only exists in memory and is never saved,
-     * and it is the filename if none is given. Registering a file with the same key
+     * and it is the name the file is stored as if none is given. Registering a file with the same key
      * again replaces its previous entry.
      * The file name is handled like the one given to setDataFile(), but a name that can't
      * be used is an error.

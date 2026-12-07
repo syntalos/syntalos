@@ -851,6 +851,20 @@ private slots:
         QCOMPARE(dset->addDataFilePart(".", 1), dset->path() / "data-1");
         QCOMPARE(dset->dataFile().parts.size(), 2UL);
 
+        // replacement names never collide with other parts
+        QCOMPARE(dset->addDataFilePart("..", 1), dset->path() / "data-2");
+        QCOMPARE(dset->addDataFilePart("data-3"), dset->path() / "data-3");
+        QCOMPARE(dset->addDataFilePart(".."), dset->path() / "data-4");
+
+        // data never takes the place of the metadata that describes it
+        for (const auto &metaName : {"manifest.toml", "attributes.toml", "manifest.toml.123-4.tmp"}) {
+            QVERIFY2(dset->setDataFile(metaName) == dset->path() / "data", metaName);
+            QVERIFY2(!dset->addAuxDataFile(metaName).has_value(), metaName);
+        }
+        QCOMPARE(dset->setDataFile("manifest.toml.csv"), dset->path() / "manifest.toml.csv");
+        dset->setDataFile("..");
+        QVERIFY(dset->addDataFilePart(".", 1) == dset->path() / "data-1");
+
         // auxiliary data reports names it can't use
         auto auxPath = dset->addAuxDataFile("dir/");
         QVERIFY(auxPath.has_value());

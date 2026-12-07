@@ -1738,7 +1738,7 @@ PYBIND11_MODULE(syntalos_mlink, m)
             "\n"
             "Returns the path where the data should be written (pathlib.Path).\n"
             ":param key: Groups the parts of this file for add_aux_file_part(). It is not saved,\n"
-            "    and is the file name if not set.")
+            "    and is the name the file is stored as if not set.")
         .def(
             "add_aux_file_part",
             [](EDLDataset &ds, const std::string &fileName, const std::string &key, int index) {

@@ -53,7 +53,15 @@ static const std::string EDL_FORMAT_VERSION = "1";
  */
 static bool isEdlMetadataFilename(const std::string &fname)
 {
-    return fname.starts_with("manifest.toml") || fname.starts_with("attributes.toml");
+    for (const std::string_view metaFname : {"manifest.toml", "attributes.toml"}) {
+        if (fname == metaFname)
+            return true;
+        // temporary files are "<name>.<writer>.tmp", or "<name>.tmp" from older versions
+        if (fname.starts_with(metaFname) && fname.size() > metaFname.size() && fname[metaFname.size()] == '.'
+            && fname.ends_with(".tmp"))
+            return true;
+    }
+    return false;
 }
 
 /**
@@ -235,6 +243,10 @@ static std::string dataPartNameFromFilename(const std::string &fname)
 
     auto name = edlSanitizeFilename(fs::path(trimmed).filename().string());
     if (name == "." || name == "..")
+        return {};
+
+    // data must never overwrite the metadata that describes it, or the other way around
+    if (isEdlMetadataFilename(name))
         return {};
     return name;
 }
@@ -1115,7 +1127,11 @@ fs::path EDLDataset::addDataFilePart(const std::string &fname, int index)
     // we never lose data just because it was given a name we can't use
     auto baseName = dataPartNameFromFilename(fname);
     if (baseName.empty()) {
-        baseName = std::format("data-{}", index >= 0 ? index : static_cast<int>(d->dataFile.parts.size()));
+        // the replacement name must not be the name of another part
+        auto number = index >= 0 ? index : static_cast<int>(d->dataFile.parts.size());
+        do {
+            baseName = std::format("data-{}", number++);
+        } while (std::ranges::contains(d->dataFile.parts, baseName, &EDLDataPart::filename));
         SY_LOG_WARNING(logEdl, "Dataset '{}' can't use '{}' as data file name, using '{}'.", name(), fname, baseName);
     }
     EDLDataPart part(baseName);
