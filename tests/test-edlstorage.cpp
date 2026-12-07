@@ -903,6 +903,26 @@ private slots:
         QVERIFY(ldset != nullptr);
         QCOMPARE(ldset->attributes().at("rate"), MetaValue{int64_t{100}});
 
+        // a directory we may write to, but not read, can't be flushed, which is no reason to fail
+        auto plain = collection->datasetByName("plain", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        QVERIFY(plain != nullptr);
+        plain->setDataFile("p.bin");
+        QVERIFY(plain->save().has_value());
+        fs::permissions(plain->path(), fs::perms::owner_write | fs::perms::owner_exec);
+        const auto unflushedSave = plain->save();
+        fs::permissions(plain->path(), fs::perms::owner_all);
+        QVERIFY2(unflushedSave.has_value(), unflushedSave.has_value() ? "" : unflushedSave.error().c_str());
+
+        // a file that can't be replaced tells why
+        fs::remove(plain->path() / "manifest.toml");
+        fs::create_directory(plain->path() / "manifest.toml");
+        const auto blockedSave = plain->save();
+        QVERIFY(!blockedSave.has_value());
+        QVERIFY2(
+            blockedSave.error().contains(std::make_error_code(std::errc::is_a_directory).message()),
+            blockedSave.error().c_str());
+        fs::remove(plain->path() / "manifest.toml");
+
         // attributes that were removed don't stay behind on disk
         ldset->setAttributes({});
         auto r = ldset->save();

@@ -238,8 +238,10 @@ protected:
     void setDataObjects(std::optional<EDLDataFile> dataFile, const std::vector<EDLDataFile> &auxDataFiles = {});
     void setPendingScanPatterns(const ScanPattern &dataPattern, const std::vector<ScanPattern> &auxDataPatterns = {});
 
-    std::expected<void, std::string> saveManifest();
-    std::expected<void, std::string> saveAttributes();
+    /**
+     * Write the manifest and attributes of this unit, and make them permanent on disk.
+     */
+    std::expected<void, std::string> saveMetadataFiles();
 
     virtual std::string generatorId() const;
     virtual void setGeneratorId(const std::string &idString);
@@ -262,6 +264,9 @@ protected:
 private:
     class Private;
     std::unique_ptr<Private> d;
+
+    std::expected<void, std::string> saveManifest();
+    std::expected<void, std::string> saveAttributes();
 };
 
 /**

@@ -68,8 +68,32 @@ static bool syncFd(int fd)
 }
 
 /**
- * Replace the contents of a file in one step, so it is never left empty or half-written,
- * not even if the system loses power right after we are done.
+ * Make changes to the entries of a directory permanent on disk.
+ *
+ * Not being able to open the directory says nothing about whether our data is on disk,
+ * so only a failure to flush it is an error.
+ */
+static std::expected<void, std::string> syncDirectory(const fs::path &dir)
+{
+    const int dirFd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirFd < 0) {
+        SY_LOG_WARNING(logEdl, "Unable to open '{}' to flush it to disk: {}", dir.string(), std::strerror(errno));
+        return {};
+    }
+
+    const bool synced = syncFd(dirFd);
+    const auto syncErrno = errno;
+    ::close(dirFd);
+    if (!synced)
+        return std::unexpected(std::format("Unable to flush '{}' to disk: {}", dir.string(), std::strerror(syncErrno)));
+    return {};
+}
+
+/**
+ * Replace the contents of a file in one step, so it is never left empty or half-written.
+ *
+ * The new file is on disk once we are done, but its directory needs to be flushed with
+ * syncDirectory() as well, so the new file also replaces the old one after a power loss.
  */
 static std::expected<void, std::string> writeFileAtomic(const fs::path &fname, const std::string &data)
 {
@@ -111,21 +135,10 @@ static std::expected<void, std::string> writeFileAtomic(const fs::path &fname, c
     std::error_code ec;
     fs::rename(tmpFname, fname, ec);
     if (ec) {
-        fs::remove(tmpFname, ec);
+        std::error_code rmEc;
+        fs::remove(tmpFname, rmEc);
         return std::unexpected(std::format("Unable to write '{}': {}", fname.string(), ec.message()));
     }
-
-    // make the new directory entry permanent as well
-    const int dirFd = ::open(fname.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dirFd < 0)
-        return std::unexpected(
-            std::format("Unable to open '{}' to flush it: {}", fname.parent_path().string(), std::strerror(errno)));
-    const bool dirSynced = syncFd(dirFd);
-    const auto syncErrno = errno;
-    ::close(dirFd);
-    if (!dirSynced)
-        return std::unexpected(
-            std::format("Unable to flush '{}' to disk: {}", fname.parent_path().string(), std::strerror(syncErrno)));
 
     return {};
 }
@@ -593,10 +606,7 @@ std::expected<void, std::string> EDLUnit::saveSelf()
     if (rootPath().empty())
         return std::unexpected("Unable to save experiment data: No root directory is set.");
 
-    std::vector<std::string> errors;
-    collectSaveErrors(errors, saveManifest());
-    collectSaveErrors(errors, saveAttributes());
-    return makeSaveResultFromErrors(errors);
+    return saveMetadataFiles();
 }
 
 std::expected<void, std::string> EDLUnit::validate(bool recursive)
@@ -615,14 +625,12 @@ std::expected<void, std::string> EDLUnit::saveProvisional()
         const std::lock_guard<std::mutex> lock(d->mutex);
         d->provisional = true;
     }
-    std::vector<std::string> errors;
-    collectSaveErrors(errors, saveManifest());
-    collectSaveErrors(errors, saveAttributes());
+    auto r = saveMetadataFiles();
     {
         const std::lock_guard<std::mutex> lock(d->mutex);
         d->provisional = false;
     }
-    return makeSaveResultFromErrors(errors);
+    return r;
 }
 
 void EDLUnit::setObjectKind(const EDLUnitKind &kind)
@@ -744,6 +752,17 @@ std::string EDLUnit::serializeAttributes()
     std::stringstream strData;
     strData << document << "\n";
     return strData.str();
+}
+
+std::expected<void, std::string> EDLUnit::saveMetadataFiles()
+{
+    std::vector<std::string> errors;
+    collectSaveErrors(errors, saveManifest());
+    collectSaveErrors(errors, saveAttributes());
+
+    // flushing the directory once makes the changes to both files permanent
+    collectSaveErrors(errors, syncDirectory(path()));
+    return makeSaveResultFromErrors(errors);
 }
 
 std::expected<void, std::string> EDLUnit::saveManifest()
@@ -959,8 +978,7 @@ std::expected<void, std::string> EDLDataset::saveSelf()
         setDataObjects(validPartsOf(d->dataFile, dsetName, errors), auxFiles);
     }
 
-    collectSaveErrors(errors, saveManifest());
-    collectSaveErrors(errors, saveAttributes());
+    collectSaveErrors(errors, saveMetadataFiles());
     return makeSaveResultFromErrors(errors);
 }
 
