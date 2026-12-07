@@ -26,6 +26,8 @@
 #include <csignal>
 #include <cstring>
 #include <mutex>
+#include <ranges>
+#include <set>
 #include <cstdio>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
@@ -677,6 +679,9 @@ public:
     bool shutdownPending; /// Set to true if we received a shutdown request and are expected to handle no more events.
     bool stoppingRun = false; /// Set while the stop callback runs, after which the data of the run is complete.
 
+    // the groups of the EDL tree of the current run, which are the only ones we can add units to
+    std::set<std::shared_ptr<EDLGroup>> edlRunGroups;
+
     [[nodiscard]] std::string svcName(const std::string &channel) const
     {
         assert(!modId.empty());
@@ -912,6 +917,7 @@ public:
 
         auto r = runStopped ? runInfo.rootGroup->save() : runInfo.rootGroup->saveProvisional();
         runInfo.rootGroup.reset();
+        edlRunGroups.clear();
         if (!r)
             SY_LOG_ERROR(logSyLink, "Failed to save metadata of our data: {}", r.error());
         return r;
@@ -1488,6 +1494,9 @@ void SyntalosLink::processPendingControl()
             rootGroup->setDetached(true);
             d->runInfo.rootGroup = std::move(rootGroup);
         }
+        d->edlRunGroups.clear();
+        if (d->runInfo.rootGroup)
+            d->edlRunGroups.insert(d->runInfo.rootGroup);
 
         // Dormancy is decided anew for every run: Syntalos has reset our output ports before
         // sending this request, and tells us which of our inputs will not receive data.
@@ -1899,18 +1908,40 @@ const LinkRunInfo &SyntalosLink::runInfo() const
 }
 
 /**
- * Helper: compute the relative path of `target` from the rootGroup.
- * Returns "" if target IS the rootGroup (i.e., put at root level).
+ * Helper: compute the path of a group of the current EDL tree, relative to its root group.
+ * Returns "" if target IS the root group (i.e., put at root level).
  */
-static std::string edlRelPath(const EDLGroup &root, const EDLGroup &target)
+static std::string edlRelPath(const std::shared_ptr<EDLGroup> &root, const std::shared_ptr<EDLGroup> &target)
 {
-    if (root.path() == target.path())
-        return {};
-    const auto rootStr = root.path().string();
-    auto targetStr = target.path().string();
-    if (targetStr.size() > rootStr.size() + 1 && targetStr.substr(0, rootStr.size()) == rootStr)
-        return targetStr.substr(rootStr.size() + 1); // strip leading slash
-    return targetStr;                                // fallback: return full path (shouldn't happen)
+    // the target belongs to the tree of root, so we reach root on our way up
+    std::vector<std::string> names;
+    for (const EDLUnit *unit = target.get(); unit != nullptr && unit != root.get(); unit = unit->parent())
+        names.push_back(unit->name());
+
+    std::string relPath;
+    for (const auto &name : std::ranges::reverse_view(names))
+        relPath += (relPath.empty() ? "" : "/") + name;
+    return relPath;
+}
+
+/**
+ * Helper: check that a group belongs to the EDL tree of the current run.
+ * Groups of an earlier run still exist if a module kept them, but their data is never saved.
+ * Groups that were not reserved with Syntalos would be unknown to it, and never saved either.
+ */
+static std::expected<void, std::string> checkEdlRunGroup(
+    const std::set<std::shared_ptr<EDLGroup>> &runGroups,
+    const std::shared_ptr<EDLGroup> &group)
+{
+    if (!group)
+        return std::unexpected("No EDL group to create the new unit in was given.");
+    if (!runGroups.contains(group))
+        return std::unexpected(
+            std::format(
+                "EDL group '{}' does not belong to the current run. Groups need to be created with "
+                "reserveEdlGroup() or createStorageGroup() anew for every run.",
+                group->name()));
+    return {};
 }
 
 auto SyntalosLink::reserveEdlGroup(const std::shared_ptr<EDLGroup> &parent, const std::string &name)
@@ -1921,9 +1952,12 @@ auto SyntalosLink::reserveEdlGroup(const std::shared_ptr<EDLGroup> &parent, cons
     if (!d->cltEdlReserve.has_value())
         return std::unexpected("EDL reserve client not initialized.");
 
+    if (auto r = checkEdlRunGroup(d->edlRunGroups, parent); !r)
+        return std::unexpected(r.error());
+
     EdlReserveRequest req;
     req.kind = EdlReserveRequest::Kind::Group;
-    req.parentRelPath = edlRelPath(*d->runInfo.rootGroup, *parent);
+    req.parentRelPath = edlRelPath(d->runInfo.rootGroup, parent);
     req.name = name;
 
     auto rep = d->sendEdlReserveRequest(req);
@@ -1931,9 +1965,13 @@ auto SyntalosLink::reserveEdlGroup(const std::shared_ptr<EDLGroup> &parent, cons
         return std::unexpected(rep.error());
     if (!rep->success)
         return std::unexpected(rep->errorMessage);
+
+    // the group belongs to Syntalos, which saves it, we only stand in for it
     auto group = parent->groupByName(name, EDLCreateFlag::CREATE_OR_OPEN);
-    if (group.has_value())
+    if (group.has_value()) {
         group.value()->setDetached(true);
+        d->edlRunGroups.insert(group.value());
+    }
     return group;
 }
 
@@ -1945,9 +1983,12 @@ auto SyntalosLink::reserveEdlDataset(const std::shared_ptr<EDLGroup> &parent, co
     if (!d->cltEdlReserve.has_value())
         return std::unexpected("EDL reserve client not initialized.");
 
+    if (auto r = checkEdlRunGroup(d->edlRunGroups, parent); !r)
+        return std::unexpected(r.error());
+
     EdlReserveRequest req;
     req.kind = EdlReserveRequest::Kind::Dataset;
-    req.parentRelPath = edlRelPath(*d->runInfo.rootGroup, *parent);
+    req.parentRelPath = edlRelPath(d->runInfo.rootGroup, parent);
     req.name = name;
 
     auto rep = d->sendEdlReserveRequest(req);

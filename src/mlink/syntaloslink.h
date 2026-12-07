@@ -271,7 +271,8 @@ public:
      * CREATE_OR_OPEN semantics: if the group already exists (in the master or locally) it is
      * returned as-is. Returns the local EDLGroup on success; an error string on failure.
      *
-     * @param parent Group to create the new group under (must be reachable from runInfo().rootGroup).
+     * @param parent Group to create the new group under (runInfo().rootGroup, or a group reserved
+     *               in the current run, other groups are refused).
      * @param name   Name for the new sub-group.
      */
     auto reserveEdlGroup(const std::shared_ptr<EDLGroup> &parent, const std::string &name)
@@ -285,7 +286,8 @@ public:
      * group (catches cross-process duplicates via the master's single source of truth).
      * Returns the local EDLDataset on success; an error string on failure.
      *
-     * @param parent Group to create the dataset in (must be reachable from runInfo().rootGroup).
+     * @param parent Group to create the dataset in (runInfo().rootGroup, or a group reserved
+     *               in the current run, other groups are refused).
      * @param name   Name for the new dataset.
      */
     auto reserveEdlDataset(const std::shared_ptr<EDLGroup> &parent, const std::string &name)

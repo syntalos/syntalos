@@ -1784,6 +1784,8 @@ PYBIND11_MODULE(syntalos_mlink, m)
             },
             py::arg("name"),
             "Create (or open) a sub-group with the given name.\n"
+            "\n"
+            "Groups only belong to the run they were created in, and need to be created anew for every run.\n"
             ":rtype: EdlGroup")
         .def(
             "create_dataset",
@@ -2163,6 +2165,8 @@ PYBIND11_MODULE(syntalos_mlink, m)
             &PySyLinkManager::createStorageGroup,
             py::arg("name"),
             "Create (or open) a sub-group under the module's assigned EDL root group.\n"
+            "\n"
+            "Groups only belong to the run they were created in, and need to be created anew for every run.\n"
             "\n"
             ":param name: Group name.\n"
             ":return: The :class:`EdlGroup`.\n"
