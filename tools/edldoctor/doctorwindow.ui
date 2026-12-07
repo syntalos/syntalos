@@ -1,0 +1,476 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>DoctorWindow</class>
+ <widget class="QMainWindow" name="DoctorWindow">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>1000</width>
+    <height>700</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>EDL Doctor</string>
+  </property>
+  <widget class="QWidget" name="centralWidget">
+   <layout class="QVBoxLayout" name="centralLayout" stretch="1,0">
+    <item>
+     <widget class="QStackedWidget" name="pageStack">
+      <property name="currentIndex">
+       <number>0</number>
+      </property>
+      <widget class="QWidget" name="startPage">
+       <layout class="QVBoxLayout" name="startLayout">
+        <item>
+         <widget class="QLabel" name="startHeading">
+          <property name="font">
+           <font>
+            <pointsize>14</pointsize>
+            <bold>true</bold>
+           </font>
+          </property>
+          <property name="text">
+           <string>EDL Doctor</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="introLabel">
+          <property name="text">
+           <string>&lt;p&gt;EDL Doctor repairs recordings in the Experiment Directory Layout (EDL) structure, as written by Syntalos during experiment runs. It can also merge in certain types of externally generated data, so that all data of an experiment ends up in one unified EDL structure.&lt;/p&gt;
+
+&lt;p&gt;&lt;b&gt;Repairing broken recordings:&lt;/b&gt; If Syntalos stopped unexpectedly during a run (for example, because it crashed or the computer lost power), the recording was never finished. EDL Doctor completes it, so it can be read again.&lt;/p&gt;
+
+&lt;p&gt;&lt;b&gt;Merging external data:&lt;/b&gt; Some data is recorded by other software, possibly on another computer, while Syntalos controls the recording. Once you have copied that data over, EDL Doctor adds it to the recording it belongs to. Currently, this works for SpikeGLX data.&lt;/p&gt;
+
+&lt;p&gt;Choose a directory structure to scan. All recordings and external data below it are checked, and nothing is changed before you have reviewed and confirmed it.&lt;/p&gt;</string>
+          </property>
+          <property name="textFormat">
+           <enum>Qt::TextFormat::RichText</enum>
+          </property>
+          <property name="wordWrap">
+           <bool>true</bool>
+          </property>
+          <property name="openExternalLinks">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <spacer name="startDirSpacer">
+          <property name="orientation">
+           <enum>Qt::Orientation::Vertical</enum>
+          </property>
+          <property name="sizeType">
+           <enum>QSizePolicy::Policy::Fixed</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>20</width>
+            <height>12</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+        <item>
+         <layout class="QHBoxLayout" name="dirLayout" stretch="1,0">
+          <item>
+           <widget class="QLineEdit" name="dirEdit">
+            <property name="placeholderText">
+             <string>Folder with recorded data</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QPushButton" name="browseButton">
+            <property name="text">
+             <string>Browse…</string>
+            </property>
+            <property name="icon">
+             <iconset theme="document-open-folder"/>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </item>
+        <item>
+         <spacer name="startBottomSpacer">
+          <property name="orientation">
+           <enum>Qt::Orientation::Vertical</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>20</width>
+            <height>40</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+       </layout>
+      </widget>
+      <widget class="QWidget" name="scanPage">
+       <layout class="QVBoxLayout" name="scanLayout">
+        <item>
+         <spacer name="scanTopSpacer">
+          <property name="orientation">
+           <enum>Qt::Orientation::Vertical</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>20</width>
+            <height>40</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+        <item>
+         <widget class="QLabel" name="scanHeading">
+          <property name="font">
+           <font>
+            <pointsize>12</pointsize>
+            <bold>true</bold>
+           </font>
+          </property>
+          <property name="text">
+           <string>Checking recordings…</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="scanLabel">
+          <property name="textFormat">
+           <enum>Qt::TextFormat::PlainText</enum>
+          </property>
+          <property name="wordWrap">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QProgressBar" name="scanProgress">
+          <property name="maximum">
+           <number>0</number>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <spacer name="scanBottomSpacer">
+          <property name="orientation">
+           <enum>Qt::Orientation::Vertical</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>20</width>
+            <height>40</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+       </layout>
+      </widget>
+      <widget class="QWidget" name="findingsPage">
+       <layout class="QVBoxLayout" name="findingsLayout" stretch="0,0,1,0,0">
+        <item>
+         <widget class="QLabel" name="findingsHeading">
+          <property name="font">
+           <font>
+            <pointsize>14</pointsize>
+            <bold>true</bold>
+           </font>
+          </property>
+          <property name="text">
+           <string>Found data</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="findingsSummaryLabel">
+          <property name="textFormat">
+           <enum>Qt::TextFormat::RichText</enum>
+          </property>
+          <property name="wordWrap">
+           <bool>true</bool>
+          </property>
+          <property name="openExternalLinks">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QSplitter" name="findingsSplitter">
+          <property name="orientation">
+           <enum>Qt::Orientation::Horizontal</enum>
+          </property>
+          <widget class="QTreeWidget" name="recordingsTree">
+           <property name="sizePolicy">
+            <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
+             <horstretch>1</horstretch>
+             <verstretch>0</verstretch>
+            </sizepolicy>
+           </property>
+           <attribute name="headerStretchLastSection">
+            <bool>false</bool>
+           </attribute>
+           <column>
+            <property name="text">
+             <string>Recording</string>
+            </property>
+           </column>
+           <column>
+            <property name="text">
+             <string>State</string>
+            </property>
+           </column>
+          </widget>
+          <widget class="QWidget" name="detailsWidget">
+           <property name="sizePolicy">
+            <sizepolicy hsizetype="Preferred" vsizetype="Preferred">
+             <horstretch>1</horstretch>
+             <verstretch>0</verstretch>
+            </sizepolicy>
+           </property>
+           <layout class="QVBoxLayout" name="detailsLayout" stretch="0,0,1">
+            <property name="leftMargin">
+             <number>4</number>
+            </property>
+            <property name="topMargin">
+             <number>4</number>
+            </property>
+            <property name="rightMargin">
+             <number>4</number>
+            </property>
+            <property name="bottomMargin">
+             <number>4</number>
+            </property>
+            <item>
+             <widget class="QLabel" name="detailsTitleLabel">
+              <property name="textFormat">
+               <enum>Qt::TextFormat::RichText</enum>
+              </property>
+              <property name="wordWrap">
+               <bool>true</bool>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QWidget" name="infoForm" native="true">
+              <layout class="QFormLayout" name="infoFormLayout">
+               <property name="leftMargin">
+                <number>0</number>
+               </property>
+               <property name="topMargin">
+                <number>0</number>
+               </property>
+               <property name="rightMargin">
+                <number>0</number>
+               </property>
+               <property name="bottomMargin">
+                <number>0</number>
+               </property>
+               <item row="0" column="0">
+                <widget class="QLabel" name="subjectLabel">
+                 <property name="text">
+                  <string>Subject ID:</string>
+                 </property>
+                 <property name="buddy">
+                  <cstring>subjectEdit</cstring>
+                 </property>
+                </widget>
+               </item>
+               <item row="0" column="1">
+                <widget class="QLineEdit" name="subjectEdit"/>
+               </item>
+               <item row="1" column="0">
+                <widget class="QLabel" name="experimenterLabel">
+                 <property name="text">
+                  <string>Experimenter:</string>
+                 </property>
+                 <property name="buddy">
+                  <cstring>experimenterEdit</cstring>
+                 </property>
+                </widget>
+               </item>
+               <item row="1" column="1">
+                <widget class="QLineEdit" name="experimenterEdit"/>
+               </item>
+               <item row="2" column="0">
+                <widget class="QLabel" name="commentLabel">
+                 <property name="text">
+                  <string>Comment:</string>
+                 </property>
+                 <property name="buddy">
+                  <cstring>commentEdit</cstring>
+                 </property>
+                </widget>
+               </item>
+               <item row="2" column="1">
+                <widget class="QPlainTextEdit" name="commentEdit">
+                 <property name="maximumSize">
+                  <size>
+                   <width>16777215</width>
+                   <height>80</height>
+                  </size>
+                 </property>
+                </widget>
+               </item>
+              </layout>
+             </widget>
+            </item>
+            <item>
+             <widget class="QTextBrowser" name="detailsView">
+              <property name="openExternalLinks">
+               <bool>true</bool>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </widget>
+         </widget>
+        </item>
+        <item>
+         <widget class="QCheckBox" name="copyCheck">
+          <property name="toolTip">
+           <string>When moving, the data is no longer at its old place afterwards. Moving within the same disk is instant, while copying needs time and as much free space as the data takes up.</string>
+          </property>
+          <property name="text">
+           <string>Copy external data instead of moving it</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QCheckBox" name="verifyCheck">
+          <property name="toolTip">
+           <string>Compare the copied data with the checksums that were recorded with it, if there are any. This reads all of the data again.</string>
+          </property>
+          <property name="text">
+           <string>Verify checksums of copied external data (slow)</string>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </widget>
+      <widget class="QWidget" name="reviewPage">
+       <layout class="QVBoxLayout" name="reviewLayout" stretch="0,1">
+        <item>
+         <widget class="QLabel" name="reviewHeading">
+          <property name="font">
+           <font>
+            <pointsize>14</pointsize>
+            <bold>true</bold>
+           </font>
+          </property>
+          <property name="text">
+           <string>Review the changes</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QTextBrowser" name="reviewView">
+          <property name="openExternalLinks">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </widget>
+      <widget class="QWidget" name="workPage">
+       <layout class="QVBoxLayout" name="workLayout" stretch="0,0,0,1">
+        <item>
+         <widget class="QLabel" name="workHeading">
+          <property name="font">
+           <font>
+            <pointsize>14</pointsize>
+            <bold>true</bold>
+           </font>
+          </property>
+          <property name="text">
+           <string>Working…</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="workLabel">
+          <property name="wordWrap">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QProgressBar" name="workProgress"/>
+        </item>
+        <item>
+         <widget class="QPlainTextEdit" name="logView">
+          <property name="readOnly">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </widget>
+      <widget class="QWidget" name="donePage">
+       <layout class="QVBoxLayout" name="doneLayout" stretch="0,1">
+        <item>
+         <widget class="QLabel" name="doneHeading">
+          <property name="font">
+           <font>
+            <pointsize>14</pointsize>
+            <bold>true</bold>
+           </font>
+          </property>
+          <property name="text">
+           <string>Done</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QTextBrowser" name="doneView">
+          <property name="openExternalLinks">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </widget>
+     </widget>
+    </item>
+    <item>
+     <layout class="QHBoxLayout" name="buttonLayout">
+      <item>
+       <spacer name="buttonSpacer">
+        <property name="orientation">
+         <enum>Qt::Orientation::Horizontal</enum>
+        </property>
+        <property name="sizeHint" stdset="0">
+         <size>
+          <width>40</width>
+          <height>20</height>
+         </size>
+        </property>
+       </spacer>
+      </item>
+      <item>
+       <widget class="QPushButton" name="backButton">
+        <property name="text">
+         <string>Back</string>
+        </property>
+        <property name="icon">
+         <iconset theme="go-previous"/>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QPushButton" name="nextButton">
+        <property name="default">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </item>
+   </layout>
+  </widget>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

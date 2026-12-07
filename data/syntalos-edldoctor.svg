@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="64" height="64" version="1.1" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x2="0" y1="4" y2="44" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3b5068" offset="0"/>
+      <stop stop-color="#1f2c3a" offset="1"/>
+    </linearGradient>
+    <linearGradient id="gteal" x2="0" y1="18" y2="40" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#22b3b9" offset="0"/>
+      <stop stop-color="#1b9fa6" offset="1"/>
+    </linearGradient>
+    <linearGradient id="gblue" x2="0" y1="18" y2="40" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4f9cf0" offset="0"/>
+      <stop stop-color="#2f7fd6" offset="1"/>
+    </linearGradient>
+    <linearGradient id="shadow" x1="10" x2="44" y1="10" y2="44" gradientUnits="userSpaceOnUse">
+      <stop stop-opacity=".28" offset="0"/>
+      <stop stop-opacity="0" offset="1"/>
+    </linearGradient>
+  </defs>
+  <g transform="matrix(1.34 0 0 1.34 -.16 -.16)">
+    <rect x="4" y="4" width="40" height="40" rx="5" fill="url(#bg)"/>
+    <path d="m4 9a5 5 0 0 1 5-5h30a5 5 0 0 1 5 5v1a5 5 0 0 0-5-5h-30a5 5 0 0 0-5 5z" fill="#fff" opacity=".15"/>
+    <path d="m4 39a5 5 0 0 0 5 5h30a5 5 0 0 0 5-5v-1a5 5 0 0 1-5 5h-30a5 5 0 0 1-5-5z" opacity=".3"/>
+    <path d="m8 13.119 1.2761-1.1194h10.604l24.119 20.761v5.2388l-0.096 0.975-0.285 0.938-0.462 0.865-0.621 0.758-0.758 0.621-0.865 0.462-0.938 0.285-0.975 0.096h-5l-26-26zm0 1.8806h30.507l5.4925 4.7463v18.254l-0.096 0.975-0.285 0.938-0.462 0.865-0.621 0.758-0.758 0.621-0.865 0.462-0.938 0.285-0.975 0.096h-26l-5-5z" fill="url(#shadow)"/>
+    <path d="m9.5 12h10a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5h-10a1.5 1.5 0 0 1-1.5-1.5v-3a1.5 1.5 0 0 1 1.5-1.5z" fill="#a9b6c2"/>
+    <path d="m10 15h28a2 2 0 0 1 2 2v19a2 2 0 0 1-2 2h-28a2 2 0 0 1-2-2v-19a2 2 0 0 1 2-2z" fill="#a9b6c2"/>
+    <path d="m28.5 19-3.5 3.5 3 3-5 4 3 3-4.5 3-1.5 2.5h-10q-2 0-2-2v-15q0-2 2-2z" fill="url(#gteal)"/>
+    <path d="m28.5 19h9.5q2 0 2 2v15q0 2-2 2h-18l1.5-2.5 4.5-3-3-3 5-4-3-3z" fill="url(#gblue)"/>
+    <rect x="10" y="19" width="28" height="1" fill="#fff" opacity=".3"/>
+    <rect x="10" y="37" width="28" height="1" opacity=".2"/>
+    <path d="m28.5 19-3.5 3.5 3 3-5 4 3 3-4.5 3-1.5 2.5" fill="none" opacity=".45" stroke="#2c3e50" stroke-linejoin="round" stroke-width=".7"/>
+    <path d="m27.018 18.27-3.22 5.432 3.14 0.471-5.14 6.529 3.259 0.384-5.015 3.539-1.38 2.3" fill="none" stroke="#fcfcfc" stroke-dasharray="2.2 1.7" stroke-linejoin="round" stroke-width="1.3"/>
+    <path d="m12.95 26h3.1v2.45h2.45v3.1h-2.45v2.45h-3.1v-2.45h-2.45v-3.1h2.45z" fill="#fcfcfc"/>
+    <path d="m30 32.5h1.76l0.96-2.52 1.12 5.4 1.12-4.5 0.96 1.62h2.08" fill="none" stroke="#fcfcfc" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"/>
+    <g transform="rotate(-28 26 23.5)">
+      <path d="m21.5 21.3h9a3 3 0 0 1 3 3 3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3 3 3 0 0 1 3-3z" opacity=".2"/>
+      <path d="m21.5 20.5h9a3 3 0 0 1 3 3 3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3 3 3 0 0 1 3-3z" fill="#f0c897"/>
+      <rect x="23" y="20.5" width="6" height="6" fill="#dfa868"/>
+      <g fill="#c98a4a" opacity=".6">
+        <circle cx="21.1" cy="22.4" r=".45"/>
+        <circle cx="21.1" cy="24.6" r=".45"/>
+        <circle cx="22.7" cy="22.4" r=".45"/>
+        <circle cx="22.7" cy="24.6" r=".45"/>
+        <circle cx="29.3" cy="22.4" r=".45"/>
+        <circle cx="29.3" cy="24.6" r=".45"/>
+        <circle cx="30.9" cy="22.4" r=".45"/>
+        <circle cx="30.9" cy="24.6" r=".45"/>
+      </g>
+    </g>
+  </g>
+</svg>
