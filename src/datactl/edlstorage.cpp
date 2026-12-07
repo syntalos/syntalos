@@ -392,6 +392,9 @@ public:
 
     // set for units read from disk
     bool loadedFromDisk = false;
+
+    // set while the attributes file on disk is one this unit wrote or loaded
+    bool ownsAttributesFile = false;
     EDLUnit::ScanPattern pendingDataScan;
     std::vector<EDLUnit::ScanPattern> pendingAuxDataScans;
 
@@ -482,6 +485,7 @@ void EDLUnit::setLoadedFromDisk()
 {
     const std::lock_guard<std::mutex> lock(d->mutex);
     d->loadedFromDisk = true;
+    d->ownsAttributesFile = !d->attrs.empty();
 }
 
 void EDLUnit::setTimeCreated(const EdlDateTime &time)
@@ -790,13 +794,22 @@ std::expected<void, std::string> EDLUnit::saveAttributes()
     const auto attrStr = serializeAttributes();
     const auto p = path();
 
-    // without attributes there is no attributes file, so one from earlier must not stay behind
+    // Without attributes there is no attributes file, so one we wrote earlier must not stay behind.
+    // A file we never wrote may belong to another process that saves this unit as well though.
     if (attrStr.empty()) {
+        {
+            const std::lock_guard<std::mutex> lock(d->mutex);
+            if (!d->ownsAttributesFile)
+                return {};
+        }
         std::error_code ec;
         fs::remove(p / "attributes.toml", ec);
         if (ec)
             return std::unexpected(
                 std::format("Unable to remove outdated attributes in '{}': {}", p.string(), ec.message()));
+
+        const std::lock_guard<std::mutex> lock(d->mutex);
+        d->ownsAttributesFile = false;
         return {};
     }
 
@@ -805,7 +818,12 @@ std::expected<void, std::string> EDLUnit::saveAttributes()
     if (ec)
         return std::unexpected(std::format("Unable to create EDL directory '{}': {}", p.string(), ec.message()));
 
-    return writeFileAtomic(p / "attributes.toml", attrStr);
+    auto r = writeFileAtomic(p / "attributes.toml", attrStr);
+    if (r) {
+        const std::lock_guard<std::mutex> lock(d->mutex);
+        d->ownsAttributesFile = true;
+    }
+    return r;
 }
 
 std::string EDLUnit::generatorId() const

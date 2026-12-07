@@ -931,6 +931,22 @@ private slots:
         auto reloaded = EDLCollection::load(collection->path());
         QVERIFY(reloaded.has_value());
         QVERIFY((*reloaded)->datasetByName("data").value_or(nullptr)->attributes().empty());
+
+        // when two processes save the same group, the one without attributes leaves the other's alone
+        const auto sharedPath = fs::path(dir.path().toStdString()) / "shared";
+        auto withAttrs = std::make_shared<EDLGroup>();
+        withAttrs->setPath(sharedPath);
+        withAttrs->insertAttribute("rig", MetaValue{"B"});
+        auto withoutAttrs = std::make_shared<EDLGroup>();
+        withoutAttrs->setPath(sharedPath);
+        QVERIFY(withAttrs->saveSelf().has_value());
+        QVERIFY(withoutAttrs->saveSelf().has_value());
+        QVERIFY(fs::exists(sharedPath / "attributes.toml"));
+
+        // but attributes it wrote itself are gone once it has none anymore
+        withAttrs->setAttributes({});
+        QVERIFY(withAttrs->saveSelf().has_value());
+        QVERIFY(!fs::exists(sharedPath / "attributes.toml"));
     }
 
     void runEDLSaveRobustness()
