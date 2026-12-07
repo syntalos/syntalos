@@ -268,7 +268,8 @@ private:
         const QList<AbstractModule *> &activeModules);
     void saveProvisionalExperimentMetadata(
         std::shared_ptr<EDLCollection> storageCollection,
-        const QList<AbstractModule *> &activeModules);
+        const QList<AbstractModule *> &activeModules,
+        const MetaStringMap &extraAttrs = {});
     bool finalizeExperimentMetadata(
         std::shared_ptr<EDLCollection> storageCollection,
         qint64 finishTimestamp,

@@ -1946,14 +1946,20 @@ MetaStringMap Engine::describeExperiment(
  * we crashed, or the machine lost power), the recorded data would be left without any
  * description of what it is. This snapshot is what the data can be recovered with then.
  *
- * This is called from the main thread while the modules are running.
+ * This is called from the main thread while the modules are running, and when a run
+ * can't be ended properly.
+ *
+ * @param extraAttrs Attributes to add to the ones that describe the experiment.
  */
 void Engine::saveProvisionalExperimentMetadata(
     std::shared_ptr<EDLCollection> storageCollection,
-    const QList<AbstractModule *> &activeModules)
+    const QList<AbstractModule *> &activeModules,
+    const MetaStringMap &extraAttrs)
 {
     auto attrs = describeExperiment(storageCollection, activeModules);
     for (const auto &[k, v] : d->extraRunAttrs)
+        attrs.insert_or_assign(k, v);
+    for (const auto &[k, v] : extraAttrs)
         attrs.insert_or_assign(k, v);
     storageCollection->setAttributes(attrs);
 
@@ -1993,9 +1999,9 @@ bool Engine::finalizeExperimentMetadata(
     if (!d->runIsEphemeral)
         d->lastRunExportDir = qstr(storageCollection->path());
 
+    // these are only cleared once the run is over, as we may be called more than once for a run
     for (const auto &[k, v] : d->extraRunAttrs)
         extraData.insert(k, v);
-    d->extraRunAttrs.clear();
 
     storageCollection->setAttributes(extraData);
 
@@ -2374,9 +2380,9 @@ bool Engine::runInternal(const QString &exportDirPath, const Uuid &recordingIdOv
 {
     // Cleanup that must happen on every exit path. Without this, listener-side
     // state (runOriginRemote, pending ACKs) and engine-injected metadata can
-    // leak into the next run. The normal teardown below also performs the
-    // equivalent work via broadcastStop()/finalizeExperimentMetadata(), so this
-    // guard is idempotent and primarily covers early-abort paths.
+    // leak into the next run. This is the only place that clears the injected
+    // metadata, as finalizeExperimentMetadata() may be called more than once
+    // for a run. The listener state is also reset by broadcastStop().
     auto runStateCleanup = syScopeGuard([this]() {
         d->extraRunAttrs.clear();
         d->netCtl->resetListenerRunState();
@@ -3163,8 +3169,16 @@ bool Engine::runInternal(const QString &exportDirPath, const Uuid &recordingIdOv
                 d->runFailedReason = stallErrorMsg;
             }
 
-            if (initSuccessful)
-                finalizeExperimentMetadata(storageCollection, finishTimestamp, modOrder.start);
+            // We save what we know, but the data is still provisional: The stalled module may still be
+            // writing, and modules we did not stop yet may still add data. If we never get past this
+            // point, the recording can be repaired afterwards (we will keep it as provisional).
+            if (initSuccessful) {
+                MetaStringMap failureAttrs;
+                failureAttrs["recording_length_msec"] = static_cast<int64_t>(finishTimestamp);
+                failureAttrs["success"] = false;
+                failureAttrs["failure_reason"] = d->runFailedReason.toStdString();
+                saveProvisionalExperimentMetadata(storageCollection, modOrder.start, failureAttrs);
+            }
 
             emitStatusMessage(QStringLiteral("Unable to recover stalled module '%1' (⚠️ application may deadlock now)")
                                   .arg(mod->name()));
@@ -3174,8 +3188,9 @@ bool Engine::runInternal(const QString &exportDirPath, const Uuid &recordingIdOv
                 QStringLiteral(
                     "While stopping this experiment, module \"%1\" stalled and any attempts to wake it up "
                     "and return the application to a safe state have failed.\n"
-                    "We tried to save all experiment metadata in emergency mode, so with luck no data "
-                    "should have been lost.\n"
+                    "We saved all experiment metadata in emergency mode, marked as incomplete. If the "
+                    "application can't recover, the recording needs to be completed before it can be used, "
+                    "but with luck no data should have been lost.\n"
                     "If this happens again, please check your hardware for defects and if there are no "
                     "issues, consider filing a bug against Syntalos so we can look into this issue.\n"
                     "We will still try to enter a safe state, but this will likely fail and the application "
