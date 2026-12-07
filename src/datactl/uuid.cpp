@@ -48,25 +48,35 @@ std::string Uuid::toHex() const
 
 std::optional<Uuid> Uuid::fromHex(const std::string &s)
 {
+    // we only accept the canonical 8-4-4-4-12 form
+    if (s.size() != 36)
+        return std::nullopt;
+
+    const auto hexVal = [](char ch) -> int {
+        if (ch >= '0' && ch <= '9')
+            return ch - '0';
+        if (ch >= 'a' && ch <= 'f')
+            return ch - 'a' + 10;
+        if (ch >= 'A' && ch <= 'F')
+            return ch - 'A' + 10;
+        return -1;
+    };
+
     Uuid uuid{};
-    size_t byteIdx = 0;
-    for (size_t i = 0; i < s.size() && byteIdx < 16; ++i) {
-        const char c = s[i];
-        if (c == '-')
-            continue;
-        auto hexVal = [](char ch) -> uint8_t {
-            if (ch >= '0' && ch <= '9')
-                return static_cast<uint8_t>(ch - '0');
-            if (ch >= 'a' && ch <= 'f')
-                return static_cast<uint8_t>(ch - 'a' + 10);
-            if (ch >= 'A' && ch <= 'F')
-                return static_cast<uint8_t>(ch - 'A' + 10);
-            return 0;
-        };
-        if (i + 1 < s.size() && s[i + 1] != '-') {
-            uuid.bytes[byteIdx++] = static_cast<uint8_t>((hexVal(c) << 4) | hexVal(s[i + 1]));
-            ++i;
+    size_t pos = 0;
+    for (size_t i = 0; i < uuid.bytes.size(); ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) {
+            if (s[pos] != '-')
+                return std::nullopt;
+            ++pos;
         }
+
+        const auto hi = hexVal(s[pos]);
+        const auto lo = hexVal(s[pos + 1]);
+        if (hi < 0 || lo < 0)
+            return std::nullopt;
+        uuid.bytes[i] = static_cast<uint8_t>((hi << 4) | lo);
+        pos += 2;
     }
 
     return uuid;
