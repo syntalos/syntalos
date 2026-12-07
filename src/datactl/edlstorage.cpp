@@ -44,8 +44,36 @@ using namespace Syntalos;
 static const std::string EDL_FORMAT_VERSION = "1";
 
 /**
- * Collect the errors of saving several things, so one failure doesn't keep anything else from
- * being saved: Metadata that is missing on disk makes the data it describes hard to use.
+ * Replace the contents of a file in one step, so it is never left empty or half-written.
+ */
+static std::expected<void, std::string> writeFileAtomic(const fs::path &fname, const std::string &data)
+{
+    auto tmpFname = fname;
+    tmpFname += ".tmp";
+    {
+        std::ofstream out(tmpFname, std::ios::binary | std::ios::trunc);
+        if (!out)
+            return std::unexpected(std::format("Unable to open '{}' for writing", tmpFname.string()));
+        out << data;
+        out.close();
+        if (!out) {
+            std::error_code ec;
+            fs::remove(tmpFname, ec);
+            return std::unexpected(std::format("Unable to write '{}'", tmpFname.string()));
+        }
+    }
+    std::error_code ec;
+    fs::rename(tmpFname, fname, ec);
+    if (ec) {
+        fs::remove(tmpFname, ec);
+        return std::unexpected(std::format("Unable to write '{}': {}", fname.string(), ec.message()));
+    }
+    return {};
+}
+
+/**
+ * Collect the errors of saving several things, so one failure doesn't
+ * keep anything else from being saved.
  */
 static void collectSaveErrors(std::vector<std::string> &errors, const std::expected<void, std::string> &result)
 {
@@ -635,12 +663,7 @@ std::expected<void, std::string> EDLUnit::saveManifest()
     if (ec)
         return std::unexpected(std::format("Unable to create EDL directory '{}': {}", p.string(), ec.message()));
 
-    const auto manifestPath = p / "manifest.toml";
-    std::ofstream out(manifestPath);
-    if (!out)
-        return std::unexpected(std::format("Unable to open manifest file for writing in '{}'", p.string()));
-    out << serializeManifest();
-    return {};
+    return writeFileAtomic(p / "manifest.toml", serializeManifest());
 }
 
 std::expected<void, std::string> EDLUnit::saveAttributes()
@@ -656,12 +679,7 @@ std::expected<void, std::string> EDLUnit::saveAttributes()
     if (ec)
         return std::unexpected(std::format("Unable to create EDL directory '{}': {}", p.string(), ec.message()));
 
-    const auto attrPath = p / "attributes.toml";
-    std::ofstream out(attrPath);
-    if (!out)
-        return std::unexpected(std::format("Unable to open attributes file for writing in '{}'", p.string()));
-    out << attrStr;
-    return {};
+    return writeFileAtomic(p / "attributes.toml", attrStr);
 }
 
 std::string EDLUnit::generatorId() const
@@ -1097,7 +1115,8 @@ std::vector<std::string> EDLDataset::findFilesByPattern(const std::string &wildc
             continue;
         const auto fname = entry.path().filename().string();
         // the metadata of the dataset itself is never part of its data
-        if (fname == "manifest.toml" || fname == "attributes.toml")
+        if (fname == "manifest.toml" || fname == "attributes.toml" || fname == "manifest.toml.tmp"
+            || fname == "attributes.toml.tmp")
             continue;
         if (::fnmatch(wildcard.c_str(), fname.c_str(), 0) == 0)
             files.push_back(fname);
