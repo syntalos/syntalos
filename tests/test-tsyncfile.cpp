@@ -229,6 +229,12 @@ private slots:
             auto state = cutChecker.open(cutFname.toStdString());
             QVERIFY2(state.has_value(), state.has_value() ? "" : state.error().c_str());
             QCOMPARE(cutChecker.entryCount(), expectedEntries);
+            QCOMPARE(cutChecker.timeUnits().second, TSyncFileTimeUnit::MICROSECONDS);
+            QCOMPARE(cutChecker.lastEntry().has_value(), expectedEntries > 0);
+            if (expectedEntries > 0) {
+                QCOMPARE(cutChecker.lastEntry()->first, static_cast<long long>(expectedEntries - 1));
+                QCOMPARE(cutChecker.lastEntry()->second, static_cast<long long>((expectedEntries - 1) * 1000 + 5));
+            }
 
             auto fixed = cutChecker.finalize();
             QVERIFY2(fixed.has_value(), fixed.has_value() ? "" : fixed.error().c_str());
@@ -239,6 +245,7 @@ private slots:
 
             TimeSyncFileReader tsreader;
             QVERIFY2(tsreader.open(cutFname.toStdString()), tsreader.lastError().c_str());
+            QCOMPARE(cutChecker.timeNames(), tsreader.timeNames());
             const auto times = tsreader.times();
             QCOMPARE(times.size(), expectedEntries);
             for (size_t i = 0; i < times.size(); ++i) {

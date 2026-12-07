@@ -149,6 +149,29 @@ uint64_t xxh3Of(const std::vector<char> &buf, uint64_t pos, uint64_t len)
 }
 
 /**
+ * Read a time value of the given type from buf at pos.
+ */
+long long bufReadTimeValue(const std::vector<char> &buf, uint64_t pos, TSyncFileDataType dtype)
+{
+    switch (dtype) {
+    case TSyncFileDataType::INT16:
+        return bufReadLE<int16_t>(buf, pos);
+    case TSyncFileDataType::UINT16:
+        return bufReadLE<uint16_t>(buf, pos);
+    case TSyncFileDataType::INT32:
+        return bufReadLE<int32_t>(buf, pos);
+    case TSyncFileDataType::UINT32:
+        return bufReadLE<uint32_t>(buf, pos);
+    case TSyncFileDataType::INT64:
+        return bufReadLE<int64_t>(buf, pos);
+    case TSyncFileDataType::UINT64:
+        return static_cast<long long>(bufReadLE<uint64_t>(buf, pos));
+    default:
+        return 0;
+    }
+}
+
+/**
  * Read the complete file into memory.
  */
 std::expected<std::vector<char>, std::string> readWholeFile(const std::filesystem::path &fname)
@@ -899,7 +922,23 @@ struct TSyncLayout {
     uint64_t danglingBytes = 0;   /// bytes at the end that belong to no complete entry
     uint64_t headerFieldsEnd = 0; /// end of the header fields, where the padding begins
     uint64_t openBlockOffset = 0; /// start of the entries after the last terminator
+
+    std::pair<std::string, std::string> timeNames;
+    std::pair<TSyncFileTimeUnit, TSyncFileTimeUnit> timeUnits;
+    std::pair<TSyncFileDataType, TSyncFileDataType> timeDTypes;
+    std::optional<std::pair<long long, long long>> lastEntry; /// the last complete entry, if there is one
 };
+
+/**
+ * Note the entry at the given offset as the last one of the file.
+ */
+void setLastEntry(TSyncLayout &layout, const std::vector<char> &buf, uint64_t entryPos)
+{
+    const auto size1 = tsyncDataTypeSize(layout.timeDTypes.first);
+    layout.lastEntry = std::make_pair(
+        bufReadTimeValue(buf, entryPos, layout.timeDTypes.first),
+        bufReadTimeValue(buf, entryPos + size1, layout.timeDTypes.second));
+}
 
 std::expected<TSyncLayout, std::string> tsyncReadLayout(const std::vector<char> &buf, const std::string &fname)
 {
@@ -932,7 +971,7 @@ std::expected<TSyncLayout, std::string> tsyncReadLayout(const std::vector<char> 
         return truncatedHeaderError();
     pos += 8;
 
-    const auto skipString = [&]() {
+    const auto readString = [&](std::string *out) {
         if (!need(4))
             return false;
         const auto len = bufReadLE<uint32_t>(buf, pos);
@@ -941,13 +980,15 @@ std::expected<TSyncLayout, std::string> tsyncReadLayout(const std::vector<char> 
             return true; // null string sentinel
         if (!need(len))
             return false;
+        if (out != nullptr)
+            out->assign(buf.data() + pos, len);
         pos += len;
         return true;
     };
 
     // module name, collection ID, user data
     for (int i = 0; i < 3; ++i) {
-        if (!skipString())
+        if (!readString(nullptr))
             return truncatedHeaderError();
     }
 
@@ -959,18 +1000,25 @@ std::expected<TSyncLayout, std::string> tsyncReadLayout(const std::vector<char> 
     pos += 4;
 
     // names, units and data types of both time values
+    std::string timeNames[2];
+    TSyncFileTimeUnit timeUnits[2];
+    TSyncFileDataType timeDTypes[2];
     size_t entrySize = 0;
     for (int i = 0; i < 2; ++i) {
-        if (!skipString() || !need(4))
+        if (!readString(&timeNames[i]) || !need(4))
             return truncatedHeaderError();
-        const auto dtype = static_cast<TSyncFileDataType>(bufReadLE<uint16_t>(buf, pos + 2));
+        timeUnits[i] = static_cast<TSyncFileTimeUnit>(bufReadLE<uint16_t>(buf, pos));
+        timeDTypes[i] = static_cast<TSyncFileDataType>(bufReadLE<uint16_t>(buf, pos + 2));
         pos += 4;
-        const auto dsize = tsyncDataTypeSize(dtype);
+        const auto dsize = tsyncDataTypeSize(timeDTypes[i]);
         if (dsize == 0)
             return std::unexpected(
-                std::format("'{}' uses the unknown time data type {}.", fname, std::to_underlying(dtype)));
+                std::format("'{}' uses the unknown time data type {}.", fname, std::to_underlying(timeDTypes[i])));
         entrySize += dsize;
     }
+    layout.timeNames = {timeNames[0], timeNames[1]};
+    layout.timeUnits = {timeUnits[0], timeUnits[1]};
+    layout.timeDTypes = {timeDTypes[0], timeDTypes[1]};
     layout.entrySize = entrySize;
     layout.headerFieldsEnd = pos;
 
@@ -1005,6 +1053,7 @@ std::expected<TSyncLayout, std::string> tsyncReadLayout(const std::vector<char> 
             return std::unexpected(
                 std::format("Checksum of block at offset {} of '{}' does not match, the file is damaged.", pos, fname));
         layout.entryCount += static_cast<size_t>(layout.blockSize);
+        setLastEntry(layout, buf, pos + blockBytes - entrySize);
         pos += blockBytes + 16;
     }
     layout.openBlockOffset = pos;
@@ -1022,6 +1071,8 @@ std::expected<TSyncLayout, std::string> tsyncReadLayout(const std::vector<char> 
             && bufReadLE<uint64_t>(buf, pos + dataLen + 8) == xxh3Of(buf, pos, dataLen)) {
             layout.finalized = true;
             layout.entryCount += dataLen / entrySize;
+            if (dataLen > 0)
+                setLastEntry(layout, buf, pos + dataLen - entrySize);
             return layout;
         }
     }
@@ -1047,6 +1098,8 @@ std::expected<TSyncLayout, std::string> tsyncReadLayout(const std::vector<char> 
     layout.openBlockEntries = entries;
     layout.entryCount += entries;
     layout.danglingBytes = remaining - entries * entrySize;
+    if (entries > 0)
+        setLastEntry(layout, buf, pos + (entries - 1) * entrySize);
     return layout;
 }
 
@@ -1162,4 +1215,19 @@ size_t TimeSyncFileChecker::entryCount() const
 uint64_t TimeSyncFileChecker::danglingBytes() const
 {
     return d->layout.has_value() ? d->layout->danglingBytes : 0;
+}
+
+std::pair<std::string, std::string> TimeSyncFileChecker::timeNames() const
+{
+    return d->layout.has_value() ? d->layout->timeNames : std::pair<std::string, std::string>{};
+}
+
+std::pair<TSyncFileTimeUnit, TSyncFileTimeUnit> TimeSyncFileChecker::timeUnits() const
+{
+    return d->layout.has_value() ? d->layout->timeUnits : std::pair<TSyncFileTimeUnit, TSyncFileTimeUnit>{};
+}
+
+std::optional<std::pair<long long, long long>> TimeSyncFileChecker::lastEntry() const
+{
+    return d->layout.has_value() ? d->layout->lastEntry : std::nullopt;
 }

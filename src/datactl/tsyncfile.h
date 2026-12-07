@@ -273,6 +273,15 @@ public:
      */
     uint64_t danglingBytes() const;
 
+    std::pair<std::string, std::string> timeNames() const;
+    std::pair<TSyncFileTimeUnit, TSyncFileTimeUnit> timeUnits() const;
+
+    /**
+     * The last complete entry of the file, if it has any.
+     * Its time values tell how far the recorded data reaches, even if the file was never finalized.
+     */
+    std::optional<std::pair<long long, long long>> lastEntry() const;
+
 private:
     class Private;
     std::unique_ptr<Private> d;
