@@ -210,6 +210,9 @@ struct TestSubjectInfo {
  *
  * All information here is only valid for the current run, and reset before
  * each prepare() step.
+ * The EDL root group, like any EDL group of a module, stands in for a group that
+ * Syntalos owns and saves, so attributes set on a group are never saved.
+ * Datasets created in a group are saved by the module.
  */
 struct LinkRunInfo {
     Uuid uuid{};                         /// Unique, machine-readable identifier of this run (EDL collection UUID)

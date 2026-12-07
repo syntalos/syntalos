@@ -1800,10 +1800,20 @@ PYBIND11_MODULE(syntalos_mlink, m)
             ":rtype: EdlDataset")
         .def(
             "set_attribute",
-            &EDLGroup::insertAttribute,
+            [](const std::shared_ptr<EDLGroup> &g, const std::string &key, const MetaValue &value) {
+                // our groups only stand in for the groups of Syntalos, which we never save
+                if (g->isDetached())
+                    throw SyntalosPyError(
+                        "Groups belong to Syntalos, and attributes set on them would never be saved. "
+                        "Set attributes on a dataset you created instead.");
+                g->insertAttribute(key, value);
+            },
             py::arg("key"),
             py::arg("value"),
-            "Set an attribute on this group.");
+            "Set an attribute on this group.\n"
+            "\n"
+            "Attributes can not be set on groups that belong to Syntalos, which are all groups of a module\n"
+            "that runs in its own process.");
 
     /**
      * Clock synchronization
@@ -2147,7 +2157,9 @@ PYBIND11_MODULE(syntalos_mlink, m)
         .def_property_readonly(
             "root_group",
             &PySyLinkManager::rootGroup,
-            "The local EDL root group (:class:`EdlGroup`). Available after prepare().")
+            "The local EDL root group (:class:`EdlGroup`). Available after prepare().\n"
+            "\n"
+            "Like all groups, the root group belongs to Syntalos, so attributes can not be set on it.")
         .def(
             "create_default_dataset",
             &PySyLinkManager::createDefaultDataset,
