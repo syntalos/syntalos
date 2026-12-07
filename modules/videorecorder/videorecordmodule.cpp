@@ -38,6 +38,32 @@
 
 SYNTALOS_MODULE(VideoRecorderModule)
 
+/**
+ * Escape a file name, so it is matched literally when used in a scan pattern.
+ *
+ * File names may still contain glob characters after they were made safe to use, e.g. a
+ * module named "Camera [left]" records to "Camera [left].mkv". Unescaped, the "[left]" in
+ * the pattern would only match one of the letters l, e, f or t, and the recorded files
+ * would never be found.
+ *
+ * Within brackets, "*", "?" and "[" lose their special meaning, so "[*]" matches a literal
+ * asterisk. We don't escape with backslashes, as scan patterns are also saved in provisional
+ * metadata and read again by other tools, and not every pattern implementation (e.g. Python's
+ * fnmatch) supports them. Brackets work the same everywhere.
+ */
+static std::string escapeScanPatternLiteral(const std::string &name)
+{
+    std::string result;
+    result.reserve(name.size());
+    for (const char c : name) {
+        if (c == '*' || c == '?' || c == '[')
+            result += std::string{'[', c, ']'};
+        else
+            result += c;
+    }
+    return result;
+}
+
 enum class RecordingState {
     RUNNING,
     PAUSED,
@@ -487,11 +513,16 @@ public:
 
                     const auto inSubSrcModName = inSub->metadataValue<std::string>(CommonMetadataKey::SrcModName, {});
                     vidSavePathBase = vidDataset->pathForDataBasename(dataBasename);
+
+                    // the files are found by the name they are actually written with, which may
+                    // differ from the name we asked for, as it is made safe to use as file name
+                    const auto savedBasename = escapeScanPatternLiteral(
+                        std::filesystem::path(vidSavePathBase).filename().string());
                     vidDataset->setDataScanPattern(
-                        dataBasename + "*",
+                        savedBasename + "*",
                         inSubSrcModName.empty() ? std::string()
                                                 : std::format("Video recording from {}", inSubSrcModName));
-                    vidDataset->addAuxDataScanPattern(std::format("{}*.tsync", dataBasename), "Video timestamps");
+                    vidDataset->addAuxDataScanPattern(std::format("{}*.tsync", savedBasename), "Video timestamps");
 
                     auto vidSecFnameBase = vidSavePathBase;
                     if (!currentSecSuffix.empty())
