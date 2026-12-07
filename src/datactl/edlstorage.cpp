@@ -279,27 +279,6 @@ static std::expected<EDLDataFile, std::string> checkedDataFile(const EDLDataFile
     return result;
 }
 
-/**
- * Keep only the valid parts of a data file, and note the ones that are left out.
- */
-static EDLDataFile validPartsOf(
-    const EDLDataFile &dataFile,
-    std::string_view datasetName,
-    std::vector<std::string> &errors)
-{
-    auto result = dataFile;
-    result.parts.clear();
-    for (const auto &part : dataFile.parts) {
-        auto checked = checkedDataPart(part);
-        if (checked)
-            result.parts.push_back(std::move(*checked));
-        else
-            errors.push_back(
-                std::format("Left an invalid data part out of dataset '{}': {}", datasetName, checked.error()));
-    }
-    return result;
-}
-
 static toml::table createManifestFileSection(EDLDataFile &df)
 {
     toml::table dataTab;
@@ -989,20 +968,16 @@ std::expected<void, std::string> EDLDataset::saveSelf()
     if (rootPath().empty())
         return std::unexpected("Unable to save dataset: No root directory is set.");
 
-    // invalid data parts are left out, so everything else still gets its metadata
     std::vector<std::string> errors;
     {
         const std::lock_guard<std::mutex> lock(d->mutex);
-        const auto dsetName = name();
 
         // files found by scanning are only listed in the manifest, so the patterns stay
         // in place in case data is added and the dataset is saved again
         auto foundAuxFiles = _locked_resolveScanPatterns(errors);
-        std::vector<EDLDataFile> auxFiles;
-        for (const auto &adf : d->auxFileList())
-            auxFiles.push_back(validPartsOf(adf, dsetName, errors));
+        auto auxFiles = d->auxFileList();
         std::ranges::move(foundAuxFiles, std::back_inserter(auxFiles));
-        setDataObjects(validPartsOf(d->dataFile, dsetName, errors), auxFiles);
+        setDataObjects(d->dataFile, auxFiles);
     }
 
     collectSaveErrors(errors, saveMetadataFiles());
@@ -1014,11 +989,8 @@ std::expected<void, std::string> EDLDataset::saveProvisional()
     if (rootPath().empty())
         return std::unexpected("Unable to save dataset: No root directory is set.");
 
-    // invalid data parts are left out, so everything else still gets its metadata
-    std::vector<std::string> errors;
     {
         const std::lock_guard<std::mutex> lock(d->mutex);
-        const auto dsetName = name();
 
         // Files that are found by a scan pattern may not exist yet, or more of them may
         // appear later. We therefore store the patterns, and do not resolve them.
@@ -1027,21 +999,14 @@ std::expected<void, std::string> EDLDataset::saveProvisional()
         for (const auto &[pattern, adf] : d->auxDataScanPatterns)
             auxScans.emplace_back(pattern, adf.summary);
 
-        std::vector<EDLDataFile> auxFiles;
-        for (const auto &adf : d->auxFileList())
-            auxFiles.push_back(validPartsOf(adf, dsetName, errors));
-
         const bool haveDataScan = !d->dataScanPattern.first.empty();
-        setDataObjects(
-            haveDataScan ? std::nullopt : std::optional<EDLDataFile>(validPartsOf(d->dataFile, dsetName, errors)),
-            auxFiles);
+        setDataObjects(haveDataScan ? std::nullopt : std::optional<EDLDataFile>(d->dataFile), d->auxFileList());
         setPendingScanPatterns(
             haveDataScan ? ScanPattern(d->dataScanPattern.first, d->dataScanPattern.second.summary) : ScanPattern{},
             auxScans);
     }
 
-    collectSaveErrors(errors, EDLUnit::saveProvisional());
-    return makeSaveResultFromErrors(errors);
+    return EDLUnit::saveProvisional();
 }
 
 std::expected<void, std::string> EDLDataset::setDataFile(const EDLDataFile &dataFile)
@@ -1075,21 +1040,6 @@ std::expected<void, std::string> EDLDataset::setAuxDataFiles(const std::vector<E
 
     const std::lock_guard<std::mutex> lock(d->mutex);
     d->auxFiles = std::move(checkedAuxFiles);
-    return {};
-}
-
-std::expected<void, std::string> EDLDataset::validate(bool recursive)
-{
-    const std::lock_guard<std::mutex> lock(d->mutex);
-
-    // the simple functions to register data only take filenames, but those could still be odd
-    if (auto r = checkedDataFile(d->dataFile); !r)
-        return std::unexpected(std::format("Invalid data in dataset '{}': {}", name(), r.error()));
-    for (const auto &aux : d->auxFiles) {
-        if (auto r = checkedDataFile(aux.file); !r)
-            return std::unexpected(std::format("Invalid auxiliary data in dataset '{}': {}", name(), r.error()));
-    }
-
     return {};
 }
 

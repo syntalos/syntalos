@@ -198,8 +198,8 @@ public:
     /**
      * @brief Save this unit, and everything below it.
      *
-     * Saving always writes as much metadata as it can: a unit that can't be saved, or invalid data
-     * in a dataset, never keeps anything else from being saved. All problems are reported together.
+     * Saving always writes as much metadata as it can: a unit that can't be saved never keeps
+     * anything else from being saved. All problems are reported together.
      */
     virtual std::expected<void, std::string> save();
 
@@ -287,11 +287,6 @@ public:
 
     std::expected<void, std::string> saveSelf() override;
     std::expected<void, std::string> saveProvisional() override;
-
-    /**
-     * @brief Check that all registered data is located within the dataset directory.
-     */
-    std::expected<void, std::string> validate(bool recursive = true) override;
 
     bool isEmpty() const;
 
