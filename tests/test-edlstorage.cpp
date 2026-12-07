@@ -838,15 +838,31 @@ private slots:
         QVERIFY(collection->save().has_value());
 
         // the simple functions only keep the last part of a path, but that may still be invalid
+        const auto manifestFname = QString::fromStdString((dset->path() / "manifest.toml").string());
+        const auto attrFname = QString::fromStdString((dset->path() / "attributes.toml").string());
+        dset->insertAttribute("rate", MetaValue{int64_t{100}});
         dset->setDataFile("..");
-        auto r = dset->save();
-        QVERIFY(!r.has_value());
-        QVERIFY(r.error().contains("within its dataset directory"));
-        QVERIFY(!dset->saveProvisional().has_value());
+        QVERIFY(dset->addAuxDataFile("values.tsync").has_value());
+        for (const bool provisional : {true, false}) {
+            fs::remove(manifestFname.toStdString());
+            fs::remove(attrFname.toStdString());
+            auto r = provisional ? dset->saveProvisional() : dset->save();
+            QVERIFY(!r.has_value());
+            QVERIFY(r.error().contains("within its dataset directory"));
+
+            // only the invalid part is missing, everything else still has its metadata
+            QString err;
+            const auto manifest = parseTomlFile(manifestFname, err);
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            QVERIFY(!manifest.contains("data"));
+            QCOMPARE(manifest.value("data_aux").toList().size(), 1);
+            QCOMPARE(parseTomlFile(attrFname, err).value("rate").toInt(), 100);
+        }
+
         dset->setDataFile("values.csv");
         QVERIFY(dset->save().has_value());
         QVERIFY(dset->addAuxDataFile("dir/").has_value());
-        r = dset->save();
+        auto r = dset->save();
         QVERIFY(!r.has_value());
         QVERIFY(r.error().contains("must not be empty"));
         QVERIFY(!collection->validate().has_value());

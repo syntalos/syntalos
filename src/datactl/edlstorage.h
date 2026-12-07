@@ -197,6 +197,9 @@ public:
 
     /**
      * @brief Save this unit, and everything below it.
+     *
+     * Saving always writes as much metadata as it can: a unit that can't be saved, or invalid data
+     * in a dataset, never keeps anything else from being saved. All problems are reported together.
      */
     virtual std::expected<void, std::string> save();
 
