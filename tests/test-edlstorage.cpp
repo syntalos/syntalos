@@ -451,7 +451,7 @@ private slots:
             std::ofstream f(lcam->path() / fname);
             f << "data";
         }
-        lcam->resolveScanPatterns();
+        QVERIFY(lcam->resolveScanPatterns().has_value());
         QVERIFY(lcam->dataScanPattern().first.empty());
         QCOMPARE(lcam->dataFile().parts.size(), 2UL);
         QCOMPARE(lcam->dataFile().parts[0].filename, std::string("cam_2.mkv"));
@@ -979,6 +979,36 @@ private slots:
             err);
         QVERIFY2(err.isEmpty(), qPrintable(err));
         QVERIFY(manifest.contains("data"));
+
+        // a dataset directory we can't look into keeps nothing else from being saved
+        auto scanCollection = std::make_shared<EDLCollection>("scans");
+        scanCollection->setRootPath(rootPath);
+        auto unreadable = scanCollection->datasetByName("unreadable", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        auto readable = scanCollection->datasetByName("readable", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        for (const auto &dset : {unreadable, readable}) {
+            dset->setDataScanPattern("*.bin");
+            fs::create_directories(dset->path());
+            std::ofstream(dset->path() / "a.bin") << "data";
+        }
+        fs::permissions(unreadable->path(), fs::perms::owner_write | fs::perms::owner_exec);
+        std::error_code probeEc;
+        fs::directory_iterator probe(unreadable->path(), probeEc);
+        // root, or a filesystem without permissions, can look into it anyway
+        if (probeEc) {
+            const auto res = scanCollection->save();
+            QVERIFY(!res.has_value());
+            QVERIFY2(res.error().contains("unreadable"), res.error().c_str());
+            QVERIFY(fs::exists(scanCollection->path() / "manifest.toml"));
+            QVERIFY(fs::exists(readable->path() / "manifest.toml"));
+            QCOMPARE(readable->dataFile().parts.size(), 1UL);
+
+            // the patterns are kept, so they can still be resolved later
+            QVERIFY(!unreadable->resolveScanPatterns().has_value());
+            QCOMPARE(unreadable->dataScanPattern().first, std::string("*.bin"));
+        }
+        fs::permissions(unreadable->path(), fs::perms::owner_all);
+        QVERIFY(unreadable->resolveScanPatterns().has_value());
+        QCOMPARE(unreadable->dataFile().parts.size(), 1UL);
     }
 
     void runUtilsSortTest()

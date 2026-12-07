@@ -889,7 +889,7 @@ EDLDataset::EDLDataset(const std::string &name, EDLGroup *parent)
 
 EDLDataset::~EDLDataset() = default;
 
-std::vector<EDLDataFile> EDLDataset::_locked_resolveScanPatterns()
+std::vector<EDLDataFile> EDLDataset::_locked_resolveScanPatterns(std::vector<std::string> &errors)
 {
     // Caller must hold d->mutex.
     // Check if we have to scan for generated files.
@@ -911,7 +911,12 @@ std::vector<EDLDataFile> EDLDataset::_locked_resolveScanPatterns()
 
     std::vector<EDLDataFile> foundAuxFiles;
     for (const auto &[pattern, adf] : d->auxDataScanPatterns) {
-        const auto files = findFilesByPattern(pattern);
+        const auto maybeFiles = findFilesByPattern(pattern);
+        if (!maybeFiles) {
+            errors.push_back(maybeFiles.error());
+            continue;
+        }
+        const auto &files = *maybeFiles;
         if (files.empty()) {
             SY_LOG_WARNING(
                 logEdl,
@@ -935,16 +940,20 @@ std::vector<EDLDataFile> EDLDataset::_locked_resolveScanPatterns()
     }
 
     if (!d->dataScanPattern.first.empty()) {
-        d->dataFile.parts.clear();
-        const auto files = findFilesByPattern(d->dataScanPattern.first);
-        if (files.empty()) {
+        // the data file keeps its parts from an earlier scan if we can't look for files now
+        const auto maybeFiles = findFilesByPattern(d->dataScanPattern.first);
+        if (!maybeFiles) {
+            errors.push_back(maybeFiles.error());
+        } else if (maybeFiles->empty()) {
+            d->dataFile.parts.clear();
             SY_LOG_WARNING(
                 logEdl,
                 "Dataset '{}' expected data matching pattern `{}`, but nothing was found.",
                 name(),
                 d->dataScanPattern.first);
         } else {
-            for (const auto &file : files) {
+            d->dataFile.parts.clear();
+            for (const auto &file : *maybeFiles) {
                 if (claimedFiles.contains(file))
                     continue;
                 EDLDataPart part(file);
@@ -970,7 +979,7 @@ std::expected<void, std::string> EDLDataset::saveSelf()
 
         // files found by scanning are only listed in the manifest, so the patterns stay
         // in place in case data is added and the dataset is saved again
-        auto foundAuxFiles = _locked_resolveScanPatterns();
+        auto foundAuxFiles = _locked_resolveScanPatterns(errors);
         std::vector<EDLDataFile> auxFiles;
         for (const auto &adf : d->auxFileList())
             auxFiles.push_back(validPartsOf(adf, dsetName, errors));
@@ -1081,14 +1090,21 @@ std::map<std::string, std::string> EDLDataset::auxDataScanPatterns() const
     return result;
 }
 
-void EDLDataset::resolveScanPatterns()
+std::expected<void, std::string> EDLDataset::resolveScanPatterns()
 {
     const std::lock_guard<std::mutex> lock(d->mutex);
-    for (auto &adf : _locked_resolveScanPatterns())
+    std::vector<std::string> errors;
+    for (auto &adf : _locked_resolveScanPatterns(errors))
         d->auxFiles.push_back({adf.parts.front().filename, std::move(adf)});
+
+    // if we couldn't look for all files, the patterns stay, so they can be resolved later
+    if (!errors.empty())
+        return makeSaveResultFromErrors(errors);
+
     d->dataScanPattern.first.clear();
     d->dataScanPattern.second = EDLDataFile();
     d->auxDataScanPatterns.clear();
+    return {};
 }
 
 bool EDLDataset::isEmpty() const
@@ -1254,25 +1270,38 @@ fs::path EDLDataset::pathForDataPart(const EDLDataPart &dpart)
     return path() / dpart.filename;
 }
 
-std::vector<std::string> EDLDataset::findFilesByPattern(const std::string &wildcard) const
+std::expected<std::vector<std::string>, std::string> EDLDataset::findFilesByPattern(const std::string &wildcard) const
 {
     // Called with d->mutex already held, or internally. Never acquires the dataset mutex itself here.
     const auto p = path();
-    if (p.empty() || !fs::is_directory(p))
-        return {};
+    if (p.empty())
+        return std::vector<std::string>{};
+
+    // without a directory there is no data
+    std::error_code ec;
+    const auto status = fs::status(p, ec);
+    if (status.type() == fs::file_type::not_found)
+        return std::vector<std::string>{};
+    if (ec)
+        return std::unexpected(std::format("Unable to look for data of dataset '{}': {}", name(), ec.message()));
+    if (!fs::is_directory(status))
+        return std::vector<std::string>{};
 
     std::vector<std::string> files;
-    std::error_code ec;
-    for (const auto &entry : fs::directory_iterator(p, ec)) {
-        if (!entry.is_regular_file())
+    for (auto it = fs::directory_iterator(p, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        std::error_code entryEc;
+        if (!it->is_regular_file(entryEc))
             continue;
-        const auto fname = entry.path().filename().string();
+        const auto fname = it->path().filename().string();
         // the metadata of the dataset itself is never part of its data
         if (isEdlMetadataFilename(fname))
             continue;
         if (::fnmatch(wildcard.c_str(), fname.c_str(), 0) == 0)
             files.push_back(fname);
     }
+    if (ec)
+        return std::unexpected(std::format("Unable to look for data of dataset '{}': {}", name(), ec.message()));
+
     edl::naturalNumListSort(files);
     return files;
 }

@@ -426,16 +426,17 @@ public:
      * as well, but keeps the patterns. The primary data file is updated with what was found,
      * but auxiliary files found by scanning are not added to auxDataFiles().
      * Resolving the patterns beforehand allows to look at or modify the resulting file lists first.
+     * If not all files could be looked for, the patterns are kept and an error is returned.
      */
-    void resolveScanPatterns();
+    std::expected<void, std::string> resolveScanPatterns();
 
 private:
     class Private;
     std::unique_ptr<Private> d;
 
     std::expected<void, std::string> loadFromDisk() override;
-    std::vector<EDLDataFile> _locked_resolveScanPatterns();
-    std::vector<std::string> findFilesByPattern(const std::string &wildcard) const;
+    std::vector<EDLDataFile> _locked_resolveScanPatterns(std::vector<std::string> &errors);
+    std::expected<std::vector<std::string>, std::string> findFilesByPattern(const std::string &wildcard) const;
 };
 
 /**
