@@ -675,6 +675,7 @@ public:
     ModuleNameChangedFn moduleNameChangedCb;
 
     bool shutdownPending; /// Set to true if we received a shutdown request and are expected to handle no more events.
+    bool stoppingRun = false; /// Set while the stop callback runs, after which the data of the run is complete.
 
     [[nodiscard]] std::string svcName(const std::string &channel) const
     {
@@ -898,12 +899,52 @@ public:
     }
 
     /**
+     * Save the EDL subtree of the current run, and forget about it.
+     *
+     * Its groups belong to Syntalos, so only the datasets we created are written.
+     * If the run was not stopped properly, their data may be incomplete, so their
+     * metadata stays provisional and can be completed afterwards.
+     */
+    std::expected<void, std::string> finishRunEdl(bool runStopped)
+    {
+        if (!runInfo.rootGroup)
+            return {};
+
+        auto r = runStopped ? runInfo.rootGroup->save() : runInfo.rootGroup->saveProvisional();
+        runInfo.rootGroup.reset();
+        if (!r)
+            SY_LOG_ERROR(logSyLink, "Failed to save metadata of our data: {}", r.error());
+        return r;
+    }
+
+    /**
+     * Stop handling events, as we are about to exit.
+     *
+     * If a run was never stopped, we save the metadata of its data before, so it stays usable.
+     */
+    void beginShutdown()
+    {
+        if (runInfo.rootGroup) {
+            if (stoppingRun) {
+                // the run is saved for good once our stop callback returns, if it gets the chance to
+                SY_LOG_WARNING(logSyLink, "Shutting down while a run is being stopped.");
+                if (auto r = runInfo.rootGroup->saveProvisional(); !r)
+                    SY_LOG_ERROR(logSyLink, "Failed to save metadata of our data: {}", r.error());
+            } else {
+                SY_LOG_WARNING(logSyLink, "Shutting down while a run was not stopped, its data may be incomplete.");
+                (void)finishRunEdl(false);
+            }
+        }
+        shutdownPending = true;
+    }
+
+    /**
      * Treat a termination signal as a shutdown request.
      */
     void checkTermSignal()
     {
-        if (g_termSignalReceived.load())
-            shutdownPending = true;
+        if (g_termSignalReceived.load() && !shutdownPending)
+            beginShutdown();
     }
 
     void watchFd(int fd)
@@ -1418,6 +1459,18 @@ void SyntalosLink::processPendingControl()
         const auto pl = req->payload();
         const auto prepReq = PrepareRunRequest::fromMemory(pl.data(), pl.number_of_bytes());
 
+        // our data stays described, even if we were never told that the previous run stopped,
+        // but data of an earlier run must never be described in the directory of the new one
+        if (d->runInfo.rootGroup) {
+            if (d->runInfo.rootGroup->path() == fs::path(prepReq.edlRootPath)) {
+                SY_LOG_WARNING(logSyLink, "The previous run was never stopped, and its data is replaced now.");
+                d->runInfo.rootGroup.reset();
+            } else {
+                SY_LOG_WARNING(logSyLink, "The previous run was never stopped, its data may be incomplete.");
+                (void)d->finishRunEdl(false);
+            }
+        }
+
         // set up run info and build local EDL tree root
         d->runInfo = LinkRunInfo{};
         d->runInfo.uuid = Uuid(prepReq.runUuid);
@@ -1510,18 +1563,17 @@ void SyntalosLink::processPendingControl()
         if (!req.has_value())
             break;
         // we wait for the stop callback to finish before responding
+        d->stoppingRun = true;
         if (d->stopCb)
             d->stopCb();
+        d->stoppingRun = false;
 
-        // Save our local EDL subtree (if any was created during the run). Its groups belong to
-        // Syntalos, so only the datasets we created are written.
-        if (d->runInfo.rootGroup) {
-            if (auto r = d->runInfo.rootGroup->save(); !r)
-                SY_LOG_ERROR(logSyLink, "Failed to save metadata of our data: {}", r.error());
-        }
-
-        // reset EDL reference, it should no longer be used after stop()
-        d->runInfo.rootGroup.reset();
+        // Save our local EDL subtree (if any was created during the run). The EDL reference
+        // should no longer be used after stop(), so it is reset as well.
+        // Syntalos needs to learn about any problem before we reply, so the run is not recorded
+        // as successful while the metadata of our data is missing.
+        if (auto r = d->finishRunEdl(true); !r)
+            raiseError("Unable to save metadata of recorded data", r.error());
 
         Private::replyDone(*req, true);
 
@@ -1546,11 +1598,11 @@ void SyntalosLink::processPendingControl()
         // tear down the process too quickly.
         Private::replyDone(*req, true);
 
-        // execute shutdown action after replying to master
-        // if no callback is defined, we just exit()
+        // Execute shutdown action after replying to master, if no callback is defined, we just exit().
+        // The metadata of a run that was never stopped is saved first, as the callback may exit right away.
+        d->beginShutdown();
         if (d->shutdownCb)
             d->shutdownCb();
-        d->shutdownPending = true;
         break;
     }
 
@@ -1635,8 +1687,9 @@ void SyntalosLink::awaitData(int timeoutUsec, const std::function<void()> &event
         if (!res.has_value())
             return;
         const auto r = res.value();
-        if (r == iox2::WaitSetRunResult::Interrupt || r == iox2::WaitSetRunResult::TerminationRequest)
-            d->shutdownPending = true;
+        if ((r == iox2::WaitSetRunResult::Interrupt || r == iox2::WaitSetRunResult::TerminationRequest)
+            && !d->shutdownPending)
+            d->beginShutdown();
     };
 
     if (timeoutUsec < 0) {
@@ -1717,8 +1770,9 @@ void SyntalosLink::awaitDataForever(const std::function<void()> &eventFn, int in
         }
         // Treat SIGTERM/SIGINT as a shutdown request
         const auto r = res.value();
-        if (r == iox2::WaitSetRunResult::Interrupt || r == iox2::WaitSetRunResult::TerminationRequest)
-            d->shutdownPending = true;
+        if ((r == iox2::WaitSetRunResult::Interrupt || r == iox2::WaitSetRunResult::TerminationRequest)
+            && !d->shutdownPending)
+            d->beginShutdown();
         d->checkTermSignal();
 
         // call external event function
@@ -1763,6 +1817,8 @@ bool SyntalosLink::isShutdownPending() const
 
 void SyntalosLink::setShutdownPending(bool pending)
 {
+    if (pending && !d->shutdownPending)
+        d->beginShutdown();
     d->shutdownPending = pending;
     d->updateEventFdMask();
 }
