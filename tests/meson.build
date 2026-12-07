@@ -241,6 +241,7 @@ test_manifests = [
     'scenarios/netctl-listen-test.toml',
     'scenarios/mlink-dormant-ports-test.toml',
     'scenarios/mlink-port-changes-refused-test.toml',
+    'scenarios/mlink-edl-test.toml',
 ]
 
 if 'signalfilter' in modules_enabled

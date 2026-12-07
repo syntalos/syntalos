@@ -1,0 +1,36 @@
+# Check that MLink modules can write EDL datsets cleanly (via C++ Workbench).
+# The module checks the EDL API itself, and fails with "EDLTEST FAILED" if a check fails.
+# One of its datasets can't be saved at the end, which must fail the run, but
+# must not keep any other metadata from being saved.
+[test]
+name = "MLink EDL Test"
+project_file = "projects/mlink-edl.syct"
+run_duration_sec = 4
+expected_exit_code = 5
+expected_stdout_contains = [
+    "Unable to save metadata of recorded data",
+]
+expected_stdout_not_contains = [
+    "EDLTEST FAILED",
+]
+
+[[test.expected_output_files]]
+path = "attributes.toml"
+toml_fields = ["success", "failure_reason"]
+
+# A storage group used by the module and the in-process video recorder.
+# Everything was saved for good, so nothing must be in "recording" state anymore.
+[[test.expected_output_files]]
+path = "videos/manifest.toml"
+toml_fields = ["type", "collection_id"]
+toml_fields_absent = ["state"]
+
+[[test.expected_output_files]]
+path = "videos/workbench-data/manifest.toml"
+toml_fields = ["data"]
+toml_fields_absent = ["state"]
+
+[[test.expected_output_files]]
+path = "videos/devel-datasource/manifest.toml"
+toml_fields = ["data", "data_aux"]
+toml_fields_absent = ["state"]

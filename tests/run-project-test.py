@@ -63,6 +63,19 @@ def validate_toml_fields(file_path, required_fields):
         return False, f"Failed to validate TOML file {file_path}: {e}"
 
 
+def validate_toml_fields_absent(file_path, absent_fields):
+    """Validate that a TOML file does not contain specific top-level fields."""
+    try:
+        with open(file_path, "rb") as f:
+            content = tomllib.load(f)
+        for field in absent_fields:
+            if field in content:
+                return False, f"TOML field '{field}' must not be in {file_path}"
+        return True, None
+    except Exception as e:
+        return False, f"Failed to validate TOML file {file_path}: {e}"
+
+
 def validate_json_file(file_path, required_keys=None, schema=None, min_array_length=None):
     """Validate JSON file structure and content."""
     if file_path.endswith('.zst'):
@@ -370,6 +383,12 @@ def check_expected_output(export_dir, expected_files):
             # TOML field validation
             if "toml_fields" in expected:
                 success, msg = validate_toml_fields(found_path, expected["toml_fields"])
+                if not success:
+                    return False, msg
+            if "toml_fields_absent" in expected:
+                success, msg = validate_toml_fields_absent(
+                    found_path, expected["toml_fields_absent"]
+                )
                 if not success:
                     return False, msg
 
