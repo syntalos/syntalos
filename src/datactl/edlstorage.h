@@ -189,6 +189,10 @@ public:
      * True if the unit is externally managed and not controlled by
      * its current parent group. This allows it to be saved by a different
      * owning process or thread.
+     *
+     * Only the unit's own metadata is saved elsewhere then: units inside a detached group
+     * that are not detached themselves are still saved together with the rest of the tree.
+     * The attributes of a detached unit are never saved by us.
      */
     bool isDetached() const;
     void setDetached(bool detached);
@@ -200,6 +204,7 @@ public:
      *
      * Saving always writes as much metadata as it can: a unit that can't be saved never keeps
      * anything else from being saved. All problems are reported together.
+     * A unit is only saved if all units above it are saved as well, see ensureSaved().
      */
     virtual std::expected<void, std::string> save();
 
@@ -207,6 +212,14 @@ public:
      * @brief Save only this unit, but never any of the units below it.
      */
     virtual std::expected<void, std::string> saveSelf();
+
+    /**
+     * @brief Make sure this unit and all units above it have metadata on disk.
+     *
+     * Data can only be found if all units above it have metadata, so this is checked
+     * before anything is saved. Units without metadata get provisional metadata.
+     */
+    std::expected<void, std::string> ensureParentSaved();
 
     /**
      * @brief Save a provisional snapshot of the metadata, while data is still being recorded.
@@ -483,6 +496,7 @@ private:
     std::unique_ptr<Private> d;
 
     void _locked_addChild(const std::shared_ptr<EDLUnit> &edlObj);
+    std::vector<std::string> saveChildren(bool provisional);
 };
 
 /**

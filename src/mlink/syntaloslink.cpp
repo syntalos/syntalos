@@ -1431,6 +1431,8 @@ void SyntalosLink::processPendingControl()
             auto rootGroup = std::make_shared<EDLGroup>(rootPath.filename().string());
             rootGroup->setPath(rootPath);
             rootGroup->setCollectionId(prepReq.runUuid);
+            // groups belong to Syntalos, which saves them, we only save the datasets we create
+            rootGroup->setDetached(true);
             d->runInfo.rootGroup = std::move(rootGroup);
         }
 
@@ -1497,14 +1499,8 @@ void SyntalosLink::processPendingControl()
         // Leave a provisional description of our local EDL subtree on disk. We save it for good
         // when we are stopped, but if we die before that, this is what our data can be recovered with.
         if (d->runInfo.rootGroup) {
-            for (const auto &child : d->runInfo.rootGroup->children()) {
-                if (auto r = child->saveProvisional(); !r)
-                    SY_LOG_WARNING(
-                        logSyLink,
-                        "Failed to save provisional metadata for EDL child '{}': {}",
-                        child->name(),
-                        r.error());
-            }
+            if (auto r = d->runInfo.rootGroup->saveProvisional(); !r)
+                SY_LOG_WARNING(logSyLink, "Failed to save provisional metadata of our data: {}", r.error());
         }
     }
 
@@ -1517,14 +1513,11 @@ void SyntalosLink::processPendingControl()
         if (d->stopCb)
             d->stopCb();
 
-        // Save our local EDL subtree (if any was created during the run). The root group only
-        // stands in for a group the engine owns, which may even be the collection itself,
-        // so we must never write its own metadata.
+        // Save our local EDL subtree (if any was created during the run). Its groups belong to
+        // Syntalos, so only the datasets we created are written.
         if (d->runInfo.rootGroup) {
-            for (const auto &child : d->runInfo.rootGroup->children()) {
-                if (auto r = child->save(); !r)
-                    SY_LOG_ERROR(logSyLink, "Failed to save EDL child '{}': {}", child->name(), r.error());
-            }
+            if (auto r = d->runInfo.rootGroup->save(); !r)
+                SY_LOG_ERROR(logSyLink, "Failed to save metadata of our data: {}", r.error());
         }
 
         // reset EDL reference, it should no longer be used after stop()
@@ -1882,7 +1875,10 @@ auto SyntalosLink::reserveEdlGroup(const std::shared_ptr<EDLGroup> &parent, cons
         return std::unexpected(rep.error());
     if (!rep->success)
         return std::unexpected(rep->errorMessage);
-    return parent->groupByName(name, EDLCreateFlag::CREATE_OR_OPEN);
+    auto group = parent->groupByName(name, EDLCreateFlag::CREATE_OR_OPEN);
+    if (group.has_value())
+        group.value()->setDetached(true);
+    return group;
 }
 
 auto SyntalosLink::reserveEdlDataset(const std::shared_ptr<EDLGroup> &parent, const std::string &name)

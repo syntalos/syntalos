@@ -596,8 +596,14 @@ std::expected<void, std::string> EDLUnit::save()
 
 std::expected<void, std::string> EDLUnit::saveSelf()
 {
-    if (isDetached())
+    if (isDetached()) {
+        if (!attributes().empty())
+            SY_LOG_WARNING(
+                logEdl,
+                "Attributes of '{}' are not saved, as it is saved by another process.",
+                path().string());
         return {};
+    }
     if (rootPath().empty())
         return std::unexpected("Unable to save experiment data: No root directory is set.");
 
@@ -607,6 +613,31 @@ std::expected<void, std::string> EDLUnit::saveSelf()
 std::expected<void, std::string> EDLUnit::validate(bool recursive)
 {
     return {};
+}
+
+std::expected<void, std::string> EDLUnit::ensureParentSaved()
+{
+    if (rootPath().empty())
+        return std::unexpected(std::format("Unable to save '{}': No root directory is set.", name()));
+
+    // the units above us need to be on disk first, as nothing would find us otherwise
+    if (const auto parentUnit = parent()) {
+        if (auto r = parentUnit->ensureParentSaved(); !r)
+            return r;
+    }
+
+    const auto manifestPath = path() / "manifest.toml";
+    std::error_code ec;
+    const auto status = fs::status(manifestPath, ec);
+    if (status.type() == fs::file_type::regular)
+        return {};
+    if (status.type() != fs::file_type::not_found)
+        return std::unexpected(std::format("'{}' is no valid metadata file.", manifestPath.string()));
+
+    if (isDetached())
+        return std::unexpected(
+            std::format("'{}' is saved by another process, which did not save it yet.", path().string()));
+    return EDLUnit::saveProvisional();
 }
 
 std::expected<void, std::string> EDLUnit::saveProvisional()
@@ -751,6 +782,12 @@ std::string EDLUnit::serializeAttributes()
 
 std::expected<void, std::string> EDLUnit::saveMetadataFiles()
 {
+    // ensure that our parent directories and metadata exist before attempting to save metadata
+    if (const auto parentUnit = parent()) {
+        if (auto r = parentUnit->ensureParentSaved(); !r)
+            return std::unexpected(std::format("Unable to save '{}': {}", name(), r.error()));
+    }
+
     std::vector<std::string> errors;
     collectSaveErrors(errors, saveManifest());
     collectSaveErrors(errors, saveAttributes());
@@ -1418,12 +1455,8 @@ std::expected<std::shared_ptr<EDLDataset>, std::string> EDLGroup::datasetByName(
     return ds;
 }
 
-std::expected<void, std::string> EDLGroup::save()
+std::vector<std::string> EDLGroup::saveChildren(bool provisional)
 {
-    // check if we even have a directory to save this data
-    if (rootPath().empty())
-        return std::unexpected("Unable to save experiment data: No root directory is set.");
-
     // copy children snapshot to avoid holding lock during child saves
     std::vector<std::shared_ptr<EDLUnit>> snap;
     {
@@ -1437,10 +1470,17 @@ std::expected<void, std::string> EDLGroup::save()
     for (const auto &obj : snap) {
         const bool nameIsUnique = seenNames.insert(obj->name()).second;
 
-        // externally-owned nodes are saved by their owning worker process
-        if (obj->isDetached())
+        // The metadata of a group that another process saves is not ours to write,
+        // but the group may also hold units that we save.
+        if (obj->isDetached()) {
+            if (const auto group = std::dynamic_pointer_cast<EDLGroup>(obj))
+                std::ranges::move(group->saveChildren(provisional), std::back_inserter(errors));
             continue;
+        }
+
         if (obj->parent() != this) {
+            if (provisional)
+                continue;
             SY_LOG_WARNING(
                 logEdl,
                 "Unlinking EDL child '{}' that doesn't believe '{}' is its parent.",
@@ -1458,11 +1498,23 @@ std::expected<void, std::string> EDLGroup::save()
             continue;
         }
 
-        if (auto r = obj->save(); !r)
+        if (auto r = provisional ? obj->saveProvisional() : obj->save(); !r)
             errors.push_back(std::format("Saving of '{}' failed: {}", obj->name(), r.error()));
     }
 
+    return errors;
+}
+
+std::expected<void, std::string> EDLGroup::save()
+{
+    // check if we even have a directory to save this data
+    if (rootPath().empty())
+        return std::unexpected("Unable to save experiment data: No root directory is set.");
+
+    // we save ourselves first, so the units below us can be found as soon as they are saved
+    std::vector<std::string> errors;
     collectSaveErrors(errors, saveSelf());
+    std::ranges::move(saveChildren(false), std::back_inserter(errors));
     return makeSaveResultFromErrors(errors);
 }
 
@@ -1471,34 +1523,9 @@ std::expected<void, std::string> EDLGroup::saveProvisional()
     if (rootPath().empty())
         return std::unexpected("Unable to save experiment data: No root directory is set.");
 
-    std::vector<std::shared_ptr<EDLUnit>> snap;
-    {
-        const std::lock_guard<std::mutex> lock(d->mutex);
-        snap = d->children;
-    }
-
-    // we save as much as we can, a unit that fails to save must not keep any other unit from being saved
     std::vector<std::string> errors;
-    std::set<std::string> seenNames;
-    for (const auto &obj : snap) {
-        const bool nameIsUnique = seenNames.insert(obj->name()).second;
-
-        // externally-owned nodes are saved by their owning worker process
-        if (obj->isDetached() || obj->parent() != this)
-            continue;
-
-        // units with the same name would overwrite each other's metadata
-        if (!nameIsUnique) {
-            errors.push_back(
-                std::format("Not saving '{}' in group '{}', another unit has the same name.", obj->name(), name()));
-            continue;
-        }
-
-        if (auto r = obj->saveProvisional(); !r)
-            errors.push_back(std::format("Saving of '{}' failed: {}", obj->name(), r.error()));
-    }
-
     collectSaveErrors(errors, EDLUnit::saveProvisional());
+    std::ranges::move(saveChildren(true), std::back_inserter(errors));
     return makeSaveResultFromErrors(errors);
 }
 
@@ -1519,8 +1546,8 @@ std::expected<void, std::string> EDLGroup::validate(bool recursive)
         if (!seenNames.insert(childName).second)
             return std::unexpected(std::format("Duplicate child name '{}' in group '{}'.", childName, name()));
 
-        // externally-owned nodes are saved by their owning worker process
-        if (obj->isDetached())
+        // units another process saves are not ours to check, but a group of it may hold units we save
+        if (obj->isDetached() && !std::dynamic_pointer_cast<EDLGroup>(obj))
             continue;
 
         // recursively validate child nodes

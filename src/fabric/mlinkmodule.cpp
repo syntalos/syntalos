@@ -296,7 +296,8 @@ public:
             }
         }
 
-        // EDL name-reservation requests from the worker
+        // EDL name-reservation requests from the worker. Groups always belong to us, so we write
+        // their metadata (final & preliminary). The worker only saves the datasets it creates.
         if (srvEdlReserve.has_value()) {
             const auto sg = sink.storageGroup();
             while (true) {
@@ -329,7 +330,6 @@ public:
                                 walkOk = false;
                                 break;
                             }
-                            maybeGroup.value()->setDetached(true);
                             parent = maybeGroup.value();
                         }
                     }
@@ -338,9 +338,13 @@ public:
                         if (reserveReq.kind == EdlReserveRequest::Kind::Group) {
                             auto maybeGroup = parent->groupByName(reserveReq.name, EDLCreateFlag::CREATE_OR_OPEN);
                             if (maybeGroup.has_value()) {
-                                maybeGroup.value()->setDetached(true);
-                                rep.success = true;
-                                rep.absolutePath = maybeGroup.value()->path().string();
+                                if (auto r = maybeGroup.value()->ensureParentSaved(); r) {
+                                    rep.success = true;
+                                    rep.absolutePath = maybeGroup.value()->path().string();
+                                } else {
+                                    rep.success = false;
+                                    rep.errorMessage = r.error();
+                                }
                             } else {
                                 rep.success = false;
                                 rep.errorMessage = maybeGroup.error();
@@ -348,9 +352,15 @@ public:
                         } else {
                             auto maybeDataset = parent->datasetByName(reserveReq.name, EDLCreateFlag::MUST_CREATE);
                             if (maybeDataset.has_value()) {
+                                // the dataset is saved by the worker, in a group we already saved
                                 maybeDataset.value()->setDetached(true);
-                                rep.success = true;
-                                rep.absolutePath = maybeDataset.value()->path().string();
+                                if (auto r = parent->ensureParentSaved(); r) {
+                                    rep.success = true;
+                                    rep.absolutePath = maybeDataset.value()->path().string();
+                                } else {
+                                    rep.success = false;
+                                    rep.errorMessage = r.error();
+                                }
                             } else {
                                 rep.success = false;
                                 rep.errorMessage = maybeDataset.error();

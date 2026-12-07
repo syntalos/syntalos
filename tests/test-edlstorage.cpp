@@ -963,6 +963,96 @@ private slots:
         QVERIFY(!fs::exists(sharedPath / "attributes.toml"));
     }
 
+    void runEDLDetachedSave()
+    {
+        // groups always belong to us, but a dataset in them may be saved by another process
+        for (const bool provisional : {true, false}) {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            auto collection = std::make_shared<EDLCollection>("detached");
+            collection->setRootPath(dir.path().toStdString());
+            auto videos = collection->groupByName("videos", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+            auto ours = videos->datasetByName("ours", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+            auto theirs = videos->datasetByName("theirs", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+            ours->setDataFile("ours.bin");
+            theirs->setDataFile("theirs.bin");
+            theirs->setDetached(true);
+
+            const auto res = provisional ? collection->saveProvisional() : collection->save();
+            QVERIFY2(res.has_value(), res.has_value() ? "" : res.error().c_str());
+            QVERIFY(fs::exists(collection->path() / "manifest.toml"));
+            QVERIFY(fs::exists(videos->path() / "manifest.toml"));
+            QVERIFY(fs::exists(ours->path() / "manifest.toml"));
+            QVERIFY(!fs::exists(theirs->path() / "manifest.toml"));
+
+            QString err;
+            const auto oursManifest = parseTomlFile(
+                QString::fromStdString((ours->path() / "manifest.toml").string()),
+                err);
+            QCOMPARE(oursManifest.contains("state"), provisional);
+
+            auto loaded = EDLCollection::load(collection->path());
+            QVERIFY2(loaded.has_value(), loaded.has_value() ? "" : loaded.error().c_str());
+            auto lvideos = (*loaded)->groupByName("videos").value_or(nullptr);
+            QVERIFY(lvideos != nullptr);
+            QVERIFY(lvideos->datasetByName("ours").has_value());
+        }
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        auto collection = std::make_shared<EDLCollection>("worker");
+        collection->setRootPath(dir.path().toStdString());
+        auto videos = collection->groupByName("videos", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        QVERIFY(collection->saveProvisional().has_value());
+
+        // another process only stands in for our groups, and only saves its own datasets in them
+        auto workerRoot = std::make_shared<EDLGroup>();
+        workerRoot->setPath(videos->path());
+        workerRoot->setDetached(true);
+        auto workerSub = workerRoot->groupByName("sub", EDLCreateFlag::CREATE_OR_OPEN).value_or(nullptr);
+        workerSub->setDetached(true);
+        auto workerDset = workerSub->datasetByName("data", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        workerDset->setDataFile("data.bin");
+
+        // nothing is written into a group we did not save yet, so it would never be found
+        auto res = workerRoot->save();
+        QVERIFY(!res.has_value());
+        QVERIFY2(res.error().contains("did not save it yet"), res.error().c_str());
+        QVERIFY(!fs::exists(workerSub->path() / "manifest.toml"));
+        QVERIFY(!fs::exists(workerDset->path() / "manifest.toml"));
+
+        // once we saved the group, the other process can save its data in it, but never the group itself
+        auto sub = videos->groupByName("sub", EDLCreateFlag::CREATE_OR_OPEN).value_or(nullptr);
+        QVERIFY(sub->ensureParentSaved().has_value());
+        const auto subManifestTime = fs::last_write_time(sub->path() / "manifest.toml");
+        const auto videosManifestTime = fs::last_write_time(videos->path() / "manifest.toml");
+        workerRoot->insertAttribute("lost", MetaValue{"never saved"});
+        res = workerRoot->save();
+        QVERIFY2(res.has_value(), res.has_value() ? "" : res.error().c_str());
+        QVERIFY(fs::exists(workerDset->path() / "manifest.toml"));
+        QCOMPARE(fs::last_write_time(sub->path() / "manifest.toml"), subManifestTime);
+        QCOMPARE(fs::last_write_time(videos->path() / "manifest.toml"), videosManifestTime);
+        QVERIFY(!fs::exists(videos->path() / "attributes.toml"));
+
+        // saving a dataset of ours first saves the units above it, if they are not saved yet
+        QTemporaryDir freshDir;
+        QVERIFY(freshDir.isValid());
+        auto fresh = std::make_shared<EDLCollection>("fresh");
+        fresh->setRootPath(freshDir.path().toStdString());
+        auto freshGroup = fresh->groupByName("group", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        auto freshDset = freshGroup->datasetByName("data", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        freshDset->setDataFile("data.bin");
+        res = freshDset->save();
+        QVERIFY2(res.has_value(), res.has_value() ? "" : res.error().c_str());
+        QString err;
+        for (const auto &unitPath : {fresh->path(), freshGroup->path()}) {
+            const auto manifest = parseTomlFile(QString::fromStdString((unitPath / "manifest.toml").string()), err);
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            QCOMPARE(manifest.value("state").toString(), QStringLiteral("recording"));
+        }
+        QVERIFY(EDLCollection::load(fresh->path()).has_value());
+    }
+
     void runEDLSaveRobustness()
     {
         QTemporaryDir dir;
