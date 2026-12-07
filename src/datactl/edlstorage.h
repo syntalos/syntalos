@@ -290,7 +290,23 @@ public:
 
     bool isEmpty() const;
 
+    /**
+     * @brief Register the primary data file of this dataset.
+     *
+     * Only the last component of the given name is used, and it is made safe to use
+     * as file name. If no usable name is left, e.g. for "..", a generic name is used instead.
+     *
+     * @return Absolute path to write the data to.
+     */
     fs::path setDataFile(const std::string &fname, const std::string &summary = {});
+
+    /**
+     * @brief Add a part to the primary data file of this dataset.
+     *
+     * The name is handled like the one given to setDataFile().
+     *
+     * @return Absolute path to write the part to.
+     */
     fs::path addDataFilePart(const std::string &fname, int index = -1);
     EDLDataFile dataFile() const;
 
@@ -301,6 +317,8 @@ public:
      * with addAuxDataFilePart(). It only exists in memory and is never saved,
      * and it is the filename if none is given. Registering a file with the same key
      * again replaces its previous entry.
+     * The file name is handled like the one given to setDataFile(), but a name that can't
+     * be used is an error.
      *
      * @return Absolute path to write the file to.
      */

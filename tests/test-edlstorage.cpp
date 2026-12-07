@@ -837,35 +837,31 @@ private slots:
         QVERIFY(dset->auxDataFiles().empty());
         QVERIFY(collection->save().has_value());
 
-        // the simple functions only keep the last part of a path, but that may still be invalid
-        const auto manifestFname = QString::fromStdString((dset->path() / "manifest.toml").string());
-        const auto attrFname = QString::fromStdString((dset->path() / "attributes.toml").string());
-        dset->insertAttribute("rate", MetaValue{int64_t{100}});
-        dset->setDataFile("..");
-        QVERIFY(dset->addAuxDataFile("values.tsync").has_value());
-        for (const bool provisional : {true, false}) {
-            fs::remove(manifestFname.toStdString());
-            fs::remove(attrFname.toStdString());
-            auto r = provisional ? dset->saveProvisional() : dset->save();
-            QVERIFY(!r.has_value());
-            QVERIFY(r.error().contains("within its dataset directory"));
+        // the simple functions only keep the last part of a path, made safe to use as file name,
+        // so the manifest always lists the file that is actually written
+        auto dataPath = dset->setDataFile("store.zarr/");
+        QCOMPARE(dset->dataFile().parts[0].filename, std::string("store.zarr"));
+        QCOMPARE(dataPath, dset->path() / "store.zarr");
+        dataPath = dset->setDataFile("sub/rec 12:30.csv ");
+        QCOMPARE(dset->dataFile().parts[0].filename, std::string("rec 1230.csv"));
+        QCOMPARE(dataPath, dset->path() / "rec 1230.csv");
 
-            // only the invalid part is missing, everything else still has its metadata
-            QString err;
-            const auto manifest = parseTomlFile(manifestFname, err);
-            QVERIFY2(err.isEmpty(), qPrintable(err));
-            QVERIFY(!manifest.contains("data"));
-            QCOMPARE(manifest.value("data_aux").toList().size(), 1);
-            QCOMPARE(parseTomlFile(attrFname, err).value("rate").toInt(), 100);
-        }
+        // names that can't be used at all are replaced, so the data is still described
+        QCOMPARE(dset->setDataFile(".."), dset->path() / "data");
+        QCOMPARE(dset->addDataFilePart(".", 1), dset->path() / "data-1");
+        QCOMPARE(dset->dataFile().parts.size(), 2UL);
 
-        dset->setDataFile("values.csv");
-        QVERIFY(dset->save().has_value());
-        QVERIFY(dset->addAuxDataFile("dir/").has_value());
-        auto r = dset->save();
-        QVERIFY(!r.has_value());
-        QVERIFY(r.error().contains("must not be empty"));
-        QVERIFY(!collection->validate().has_value());
+        // auxiliary data reports names it can't use
+        auto auxPath = dset->addAuxDataFile("dir/");
+        QVERIFY(auxPath.has_value());
+        QCOMPARE(*auxPath, dset->path() / "dir");
+        QVERIFY(!dset->addAuxDataFile("..").has_value());
+        QVERIFY(!dset->addAuxDataFilePart("", "events").has_value());
+        QCOMPARE(dset->auxDataFiles().size(), 1UL);
+
+        QVERIFY(collection->validate().has_value());
+        auto r = collection->save();
+        QVERIFY2(r.has_value(), r.has_value() ? "" : r.error().c_str());
     }
 
     void runEDLMetadataWrites()

@@ -207,6 +207,26 @@ static std::string edlSanitizeFilename(const std::string &name)
 }
 
 /**
+ * Turn a file name that was given to register data with into the name of a data part.
+ *
+ * Only the last component of a path is used, and it is made safe to use as a file name.
+ * The name we list in the manifest is therefore exactly the name of the file that gets written.
+ * Returns an empty string if no usable name is left.
+ */
+static std::string dataPartNameFromFilename(const std::string &fname)
+{
+    // a trailing separator would otherwise leave no name at all
+    auto trimmed = fname;
+    while (!trimmed.empty() && trimmed.back() == '/')
+        trimmed.pop_back();
+
+    auto name = edlSanitizeFilename(fs::path(trimmed).filename().string());
+    if (name == "." || name == "..")
+        return {};
+    return name;
+}
+
+/**
  * Check that a data part is located within its dataset, and bring its path into the form we save.
  *
  * Syntalos itself only writes plain filenames, but other tools may use paths into subdirectories
@@ -1066,7 +1086,12 @@ fs::path EDLDataset::setDataFile(const std::string &fname, const std::string &su
     d->dataFile.parts.clear();
     d->dataFile.summary = summary;
 
-    const auto baseName = fs::path(fname).filename().string();
+    // we never lose data just because it was given a name we can't use
+    auto baseName = dataPartNameFromFilename(fname);
+    if (baseName.empty()) {
+        baseName = "data";
+        SY_LOG_WARNING(logEdl, "Dataset '{}' can't use '{}' as data file name, using '{}'.", name(), fname, baseName);
+    }
     EDLDataPart part(baseName);
     d->dataFile.parts.push_back(part);
 
@@ -1078,13 +1103,19 @@ fs::path EDLDataset::setDataFile(const std::string &fname, const std::string &su
     fs::create_directories(p, ec);
     if (ec)
         SY_LOG_WARNING(logEdl, "Unable to create EDL directory '{}': {}", p.string(), ec.message());
-    return p / edlSanitizeFilename(baseName);
+    return p / baseName;
 }
 
 fs::path EDLDataset::addDataFilePart(const std::string &fname, int index)
 {
     const std::lock_guard<std::mutex> lock(d->mutex);
-    const auto baseName = fs::path(fname).filename().string();
+
+    // we never lose data just because it was given a name we can't use
+    auto baseName = dataPartNameFromFilename(fname);
+    if (baseName.empty()) {
+        baseName = std::format("data-{}", index >= 0 ? index : static_cast<int>(d->dataFile.parts.size()));
+        SY_LOG_WARNING(logEdl, "Dataset '{}' can't use '{}' as data file name, using '{}'.", name(), fname, baseName);
+    }
     EDLDataPart part(baseName);
     part.index = index;
     d->dataFile.parts.push_back(part);
@@ -1096,7 +1127,7 @@ fs::path EDLDataset::addDataFilePart(const std::string &fname, int index)
     fs::create_directories(p, ec);
     if (ec)
         SY_LOG_WARNING(logEdl, "Unable to create EDL directory '{}': {}", p.string(), ec.message());
-    return p / edlSanitizeFilename(baseName);
+    return p / baseName;
 }
 
 EDLDataFile EDLDataset::dataFile() const
@@ -1110,8 +1141,11 @@ std::expected<fs::path, std::string> EDLDataset::addAuxDataFile(
     const std::string &summary,
     const std::string &key)
 {
+    const auto baseName = dataPartNameFromFilename(fname);
+    if (baseName.empty())
+        return std::unexpected(std::format("'{}' can not be used as name of an auxiliary data file.", fname));
+
     const std::lock_guard<std::mutex> lock(d->mutex);
-    const auto baseName = fs::path(fname).filename().string();
     const auto actualKey = key.empty() ? baseName : key;
 
     EDLDataFile adf;
@@ -1132,7 +1166,7 @@ std::expected<fs::path, std::string> EDLDataset::addAuxDataFile(
     fs::create_directories(p, ec);
     if (ec)
         return std::unexpected(std::format("Unable to create EDL directory '{}': {}", p.string(), ec.message()));
-    return p / edlSanitizeFilename(baseName);
+    return p / baseName;
 }
 
 std::expected<fs::path, std::string> EDLDataset::addAuxDataFilePart(
@@ -1140,8 +1174,11 @@ std::expected<fs::path, std::string> EDLDataset::addAuxDataFilePart(
     const std::string &key,
     int index)
 {
+    const auto baseName = dataPartNameFromFilename(fname);
+    if (baseName.empty())
+        return std::unexpected(std::format("'{}' can not be used as name of an auxiliary data file.", fname));
+
     const std::lock_guard<std::mutex> lock(d->mutex);
-    const auto baseName = fs::path(fname).filename().string();
     const auto actualKey = key.empty() ? baseName : key;
 
     EDLDataPart part(baseName);
@@ -1158,7 +1195,7 @@ std::expected<fs::path, std::string> EDLDataset::addAuxDataFilePart(
     fs::create_directories(p, ec);
     if (ec)
         return std::unexpected(std::format("Unable to create EDL directory '{}': {}", p.string(), ec.message()));
-    return p / edlSanitizeFilename(baseName);
+    return p / baseName;
 }
 
 void EDLDataset::setDataScanPattern(const std::string &wildcard, const std::string &summary)
@@ -1180,7 +1217,7 @@ void EDLDataset::addAuxDataScanPattern(const std::string &wildcard, const std::s
 fs::path EDLDataset::pathForDataBasename(const std::string &baseName)
 {
     const std::lock_guard<std::mutex> lock(d->mutex);
-    auto bname = edlSanitizeFilename(fs::path(baseName).filename().string());
+    auto bname = dataPartNameFromFilename(baseName);
     if (bname.empty())
         bname = "data";
 
