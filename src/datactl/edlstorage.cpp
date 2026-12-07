@@ -753,9 +753,19 @@ std::vector<EDLDataFile> EDLDataset::_locked_resolveScanPatterns()
     // to help modules (especially ones where we don't easily control the data generation)
     // to use the EDL scheme.
     // we protect against badly written modules by not having them accidentally register
-    // files as both primary data and aux data.
+    // a file more than once, so files that are registered explicitly, or were already found
+    // by another pattern, are never added again by a scan.
+    std::set<std::string> claimedFiles;
+    for (const auto &aux : d->auxFiles) {
+        for (const auto &part : aux.file.parts)
+            claimedFiles.insert(part.filename);
+    }
+    if (d->dataScanPattern.first.empty()) {
+        for (const auto &part : d->dataFile.parts)
+            claimedFiles.insert(part.filename);
+    }
+
     std::vector<EDLDataFile> foundAuxFiles;
-    std::set<std::string> auxFileSet;
     for (const auto &[pattern, adf] : d->auxDataScanPatterns) {
         const auto files = findFilesByPattern(pattern);
         if (files.empty()) {
@@ -764,17 +774,20 @@ std::vector<EDLDataFile> EDLDataset::_locked_resolveScanPatterns()
                 "Dataset '{}' expected aux data matching pattern `{}`, but nothing was found.",
                 name(),
                 pattern);
-        } else {
-            EDLDataFile afile;
-            afile.summary = adf.summary;
-            for (size_t i = 0; i < files.size(); ++i) {
-                auxFileSet.insert(files[i]);
-                EDLDataPart part(files[i]);
-                part.index = static_cast<int>(i);
-                afile.parts.push_back(part);
-            }
-            foundAuxFiles.push_back(std::move(afile));
+            continue;
         }
+
+        EDLDataFile afile;
+        afile.summary = adf.summary;
+        for (const auto &file : files) {
+            if (!claimedFiles.insert(file).second)
+                continue;
+            EDLDataPart part(file);
+            part.index = static_cast<int>(afile.parts.size());
+            afile.parts.push_back(part);
+        }
+        if (!afile.parts.empty())
+            foundAuxFiles.push_back(std::move(afile));
     }
 
     if (!d->dataScanPattern.first.empty()) {
@@ -788,7 +801,7 @@ std::vector<EDLDataFile> EDLDataset::_locked_resolveScanPatterns()
                 d->dataScanPattern.first);
         } else {
             for (const auto &file : files) {
-                if (auxFileSet.count(file))
+                if (claimedFiles.contains(file))
                     continue;
                 EDLDataPart part(file);
                 d->dataFile.parts.push_back(part);

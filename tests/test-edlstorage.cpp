@@ -300,6 +300,63 @@ private slots:
         QCOMPARE(manifest.value("data_aux").toList().size(), 1);
     }
 
+    void runEDLScanDuplicates()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        auto collection = std::make_unique<EDLCollection>("dups");
+        collection->setRootPath(dir.path().toStdString());
+
+        const auto writeFiles = [](const fs::path &dsetDir, std::initializer_list<const char *> fnames) {
+            fs::create_directories(dsetDir);
+            for (const auto &fname : fnames) {
+                std::ofstream f(dsetDir / fname);
+                f << "data";
+            }
+        };
+        const auto partNames = [](const QVariant &section) {
+            QStringList names;
+            for (const auto &part : section.toHash().value("parts").toList())
+                names.append(part.toHash().value("fname").toString());
+            return names;
+        };
+
+        // a file is never listed twice, no matter how many ways it was registered by
+        auto dset = collection->datasetByName("mixed", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        dset->setDataFile("video.mkv");
+        QVERIFY(dset->addAuxDataFile("cam.tsync", "Explicit").has_value());
+        dset->addAuxDataScanPattern("*.mkv", "Matches only the primary data");
+        dset->addAuxDataScanPattern("*.tsync", "Scanned");
+        dset->addAuxDataScanPattern("cam*", "Overlapping");
+        writeFiles(dset->path(), {"video.mkv", "cam.tsync", "cam_2.tsync", "other.tsync", "cam.json"});
+        QVERIFY(dset->save().has_value());
+
+        QString err;
+        auto manifest = parseTomlFile(QString::fromStdString((dset->path() / "manifest.toml").string()), err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(partNames(manifest.value("data")), QStringList{"video.mkv"});
+        const auto auxList = manifest.value("data_aux").toList();
+        QCOMPARE(auxList.size(), 3);
+        QCOMPARE(partNames(auxList[0]), QStringList{"cam.tsync"});
+        QCOMPARE(partNames(auxList[1]), (QStringList{"cam_2.tsync", "other.tsync"}));
+        QCOMPARE(auxList[1].toHash().value("summary").toString(), QStringLiteral("Scanned"));
+        QCOMPARE(partNames(auxList[2]), QStringList{"cam.json"});
+        // parts are numbered among the files that were kept
+        QCOMPARE(auxList[1].toHash().value("parts").toList()[0].toHash().value("index").toInt(), 0);
+        QCOMPARE(auxList[1].toHash().value("parts").toList()[1].toHash().value("index").toInt(), 1);
+
+        // explicitly registered aux data is no primary data found by scanning
+        auto scanned = collection->datasetByName("scanned", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        scanned->setDataScanPattern("*");
+        QVERIFY(scanned->addAuxDataFile("meta.json").has_value());
+        writeFiles(scanned->path(), {"a.bin", "b.bin", "meta.json"});
+        QVERIFY(scanned->save().has_value());
+        manifest = parseTomlFile(QString::fromStdString((scanned->path() / "manifest.toml").string()), err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(partNames(manifest.value("data")), (QStringList{"a.bin", "b.bin"}));
+        QCOMPARE(manifest.value("data_aux").toList().size(), 1);
+    }
+
     void runEDLLoad()
     {
         QTemporaryDir dir;
