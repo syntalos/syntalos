@@ -1,11 +1,26 @@
 # Build definitions Syntalos static data
 
-# desktop-entry file
+# systemd tmpfilesd snippet (for systems which don't clean up the temp dir on their own)
+if systemd_dep.found()
+    install_data('tmpfiles.d/syntalos.conf',
+        install_dir: systemd_dep.get_variable(pkgconfig: 'tmpfiles_dir')
+    )
+endif
+
+#
+# Desktop-entry files
+#
 install_data('syntalos.desktop',
     install_dir: join_paths(get_option('datadir'), 'applications')
 )
+install_data('syntalos-edldoctor.desktop',
+    rename: 'org.syntalos.syntalos.edldoctor.desktop',
+    install_dir: join_paths(get_option('datadir'), 'applications')
+)
 
-# icons
+#
+# Icons
+#
 install_data('syntalos.svg',
     install_dir: join_paths(get_option('datadir'), 'icons', 'hicolor', 'scalable', 'apps')
 )
@@ -15,14 +30,14 @@ foreach size : ['48x48', '64x64', '128x128']
     )
 endforeach
 
-# systemd tmpfilesd snippet (for systems which don't clean up the temp dir on their own)
-if systemd_dep.found()
-    install_data('tmpfiles.d/syntalos.conf',
-        install_dir: systemd_dep.get_variable(pkgconfig: 'tmpfiles_dir')
-    )
-endif
+install_data('syntalos-edldoctor.svg',
+    rename: 'org.syntalos.syntalos.edldoctor.svg',
+    install_dir: join_paths(get_option('datadir'), 'icons', 'hicolor', 'scalable', 'apps')
+)
 
-# metainfo file
+#
+# MetaInfo
+#
 metainfo_file = files('org.syntalos.syntalos.metainfo.xml')
 ascli_exe = find_program('appstreamcli', required: false)
 if ascli_exe.found()

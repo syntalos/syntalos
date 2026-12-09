@@ -1,5 +1,5 @@
 <RCC>
     <qresource prefix="/icons">
-        <file alias="appicon">../../data/syntalos-edldoctor.svg</file>
+        <file alias="edldoctor">../../data/syntalos-edldoctor.svg</file>
     </qresource>
 </RCC>

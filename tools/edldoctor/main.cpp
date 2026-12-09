@@ -109,7 +109,8 @@ int main(int argc, char *argv[])
         }
     } else {
         switchIconTheme(QStringLiteral("breeze"));
-        qApp->setWindowIcon(QIcon(QStringLiteral(":/icons/appicon")));
+        qApp->setDesktopFileName(QStringLiteral("org.syntalos.syntalos.edldoctor"));
+        qApp->setWindowIcon(QIcon(QStringLiteral(":/icons/edldoctor")));
 
         DoctorWindow w;
         if (!dir.isEmpty())
