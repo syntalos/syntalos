@@ -1,7 +1,7 @@
 //------------------------------------------------------------------------------
 //
 //  Intan Technologies RHX Data Acquisition Software
-//  Version 3.5.0
+//  Version 3.5.2
 //
 //  Copyright (c) 2020-2026 Intan Technologies
 //
@@ -62,6 +62,10 @@ private:
 
     SystemState* state;
     QDialogButtonBox *buttonBox;
+    QLabel *minimalLatencyNoteLabel;
+
+private slots:
+    void toggleMinimalLatencyNote();
 };
 
 #endif // PERFORMANCEOPTIMIZATIONDIALOG_H

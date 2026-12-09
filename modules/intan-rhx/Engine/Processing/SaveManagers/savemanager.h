@@ -1,7 +1,7 @@
 //------------------------------------------------------------------------------
 //
 //  Intan Technologies RHX Data Acquisition Software
-//  Version 3.5.0
+//  Version 3.5.2
 //
 //  Copyright (c) 2020-2026 Intan Technologies
 //
@@ -64,6 +64,7 @@ protected:
     SignalSources* signalSources;
     ControllerType type;
     int timeStampOffset;
+    bool minimalLatency;
 
     SignalList saveList;
     std::vector<GpuWaveformAddress> amplifierGPUWaveform;

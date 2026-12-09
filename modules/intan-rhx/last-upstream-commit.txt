@@ -9,8 +9,8 @@ to avoid conflicts with the POSIX header of the same name that Syntalos relies o
 
 --------------------
 
-commit 6d688fbe1e7a980739fb31c3fb0ea75214746c54 (HEAD -> main, tag: v3.5.0)
+commit 3c5867718d279af15965e6867cb657f7bca49c71 (HEAD -> main, tag: v3.5.2)
 Author: Adrian Foy <afoy@intantech.com>
-Date:   Fri Jan 9 08:41:04 2026 -0800
+Date:   Thu Aug 20 12:13:47 2026 -0700
 
-    Update from 3.4.0 to 3.5.0
+    Update from 3.5.1 to 3.5.2

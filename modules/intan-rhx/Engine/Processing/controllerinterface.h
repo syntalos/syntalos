@@ -1,7 +1,7 @@
 //------------------------------------------------------------------------------
 //
 //  Intan Technologies RHX Data Acquisition Software
-//  Version 3.5.0
+//  Version 3.5.2
 //
 //  Copyright (c) 2020-2026 Intan Technologies
 //
@@ -151,6 +151,8 @@ public:
     void uploadStimParameters(Channel* channel);
     void uploadStimParameters();
 
+    void setDigOut(int channel, bool high);
+
     void updateStartWaitCondition(OptionalWaitCondition *waitCondition);
     void startDAQWithSyntalosStartTime(const symaster_timepoint &startTime);
     void setDefaultRealtimePriority(int prio);
@@ -164,6 +166,7 @@ signals:
     void cpuLoadPercent(double percent);
     void TCPErrorMessage(QString errorMessage);
     void TCPWarningMessage(QString warningMessage);
+    void rescanFinished();
 
 public slots:
     void updateFromState();
@@ -179,7 +182,7 @@ private slots:
     void updateWaveformProcessorCpuLoad(double percentLoad) { waveformProcessorCpuLoad = percentLoad; }
 
 private:
-    void openController(const QString& boardSerialNumber);
+    void openController(const QString& boardSerialNumber, bool testMode);
     void initializeController();
     int scanPorts(std::vector<ChipType> &chipType, std::vector<int> &portIndex, std::vector<int> &commandStream,
                   std::vector<int> &numChannelsOnPort);

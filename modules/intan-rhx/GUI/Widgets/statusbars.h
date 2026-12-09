@@ -1,7 +1,7 @@
 //------------------------------------------------------------------------------
 //
 //  Intan Technologies RHX Data Acquisition Software
-//  Version 3.5.0
+//  Version 3.5.2
 //
 //  Copyright (c) 2020-2026 Intan Technologies
 //
@@ -69,6 +69,11 @@ private:
     double cpuLoadPercent;
 
     QColor colorFromPercent(double percent) const;
+
+    int hwMinorWarningCount;
+    int hwMajorWarningCount;
+    int swMinorWarningCount;
+    int swMajorWarningCount;
 };
 
 #endif // STATUSBARS_H
