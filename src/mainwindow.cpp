@@ -551,6 +551,8 @@ void MainWindow::setRunUiControlStates(bool engineRunning, bool stopPossible)
 
     // this action shows a dialog that would block the UI processing loop
     ui->actionUsbDevices->setEnabled(!engineRunning);
+    // EDL Doctor must not touch the recording that is being made right now
+    ui->actionEdlDoctor->setEnabled(!engineRunning);
 
     // do not permit save/load while we are running
     ui->actionProjectNew->setEnabled(!engineRunning);
@@ -2057,6 +2059,34 @@ void MainWindow::on_actionBenchmark_triggered()
         return;
     }
     close();
+}
+
+void MainWindow::on_actionEdlDoctor_triggered()
+{
+    const auto doctorExe = findToolExecutable(
+        QStringLiteral("tools/edldoctor/syntalos-edldoctor"),
+        QStringLiteral(BINDIR "/syntalos-edldoctor"));
+    if (doctorExe.isEmpty()) {
+        QMessageBox::warning(
+            this,
+            QStringLiteral("EDL Doctor unavailable"),
+            QStringLiteral("The EDL Doctor tool was not found. Your Syntalos installation may be incomplete."));
+        return;
+    }
+
+    // start in the folder this project stores its recordings in
+    QStringList args;
+    if (!m_engine->exportBaseDir().isEmpty())
+        args.append(m_engine->exportBaseDir());
+
+    QProcess proc;
+    proc.setProgram(doctorExe);
+    proc.setArguments(args);
+    if (!proc.startDetached())
+        QMessageBox::critical(
+            this,
+            QStringLiteral("EDL Doctor unavailable"),
+            QStringLiteral("Unable to start %1").arg(doctorExe));
 }
 
 void MainWindow::on_actionOpenCrashCollector_triggered()

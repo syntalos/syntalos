@@ -200,6 +200,7 @@ private slots:
     void on_actionReportIssue_triggered();
     void on_actionHelpDiscuss_triggered();
     void on_actionOpenCrashCollector_triggered();
+    void on_actionEdlDoctor_triggered();
 
 protected:
     void showEvent(QShowEvent *event) override;

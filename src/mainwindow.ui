@@ -1216,6 +1216,7 @@
     <addaction name="actionHelpDiscuss"/>
     <addaction name="actionReportIssue"/>
     <addaction name="actionOpenCrashCollector"/>
+    <addaction name="actionEdlDoctor"/>
     <addaction name="actionBenchmark"/>
     <addaction name="actionAbout"/>
    </widget>
@@ -1466,6 +1467,17 @@
    </property>
    <property name="text">
     <string>Timings</string>
+   </property>
+  </action>
+  <action name="actionEdlDoctor">
+   <property name="icon">
+    <iconset theme="tools-wizard"/>
+   </property>
+   <property name="text">
+    <string>Repair &amp;&amp; Merge Recordings</string>
+   </property>
+   <property name="toolTip">
+    <string>Repair broken recordings or merge matching external data into them</string>
    </property>
   </action>
   <action name="actionBenchmark">
