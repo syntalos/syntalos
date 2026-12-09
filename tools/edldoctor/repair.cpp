@@ -20,6 +20,7 @@
 #include "repair.h"
 
 #include <QDir>
+#include <QRegularExpression>
 #include <QFile>
 #include <QFileInfo>
 #include <QSet>
@@ -245,7 +246,8 @@ public:
 private:
     void logChange(const QString &msg)
     {
-        m_changes.append(msg);
+        // the stored text must not tell where the collection was on this computer
+        m_changes.append(makePathsRelative(msg, m_collPath, m_scan.rootDir));
         if (m_log)
             m_log(msg);
     }
@@ -740,7 +742,7 @@ private:
         doctorInfo["time"] = m_startTime.toString(Qt::ISODate).toStdString();
         doctorInfo["operation"] = m_plan.copyExternal ? "copied" : "moved";
         if (!sourceDir.isEmpty())
-            doctorInfo["source_dir"] = sourceDir.toStdString();
+            doctorInfo["source_dir"] = rel(sourceDir).toStdString();
         auto attrs = link.source->dataAttributes(link, dataList, moduleDir);
         attrs["edl_doctor"] = doctorInfo;
         dset.setAttributes(attrs);
@@ -806,7 +808,7 @@ private:
         QStringList lines;
         lines.append(QStringLiteral("# EDL Doctor report"));
         lines.append(QString());
-        lines.append(QStringLiteral("Recording: %1").arg(m_collPath));
+        lines.append(QStringLiteral("Recording: %1").arg(QFileInfo(QDir::cleanPath(m_collPath)).fileName()));
         lines.append(QStringLiteral("Date: %1").arg(m_startTime.toString(Qt::ISODate)));
         lines.append(QStringLiteral("EDL Doctor version: %1").arg(QStringLiteral(PROJECT_VERSION)));
         lines.append(QStringLiteral("Result: %1").arg(success ? QStringLiteral("success") : QStringLiteral("failed")));

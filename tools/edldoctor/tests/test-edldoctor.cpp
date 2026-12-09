@@ -423,6 +423,9 @@ private Q_SLOTS:
         QCOMPARE(sglxData->dataFile().parts.size(), 1UL);
         QCOMPARE(QString::fromStdString(sglxData->dataFile().parts[0].filename), runName + QStringLiteral("_g0"));
         QCOMPARE(sglxData->attributes().at("sync_dataset"), MetaValue{"sglx-remote"});
+        const auto doctorInfo = std::get<MetaStringMap>(
+            static_cast<const MetaValue::Base &>(sglxData->attributes().at("edl_doctor")));
+        QCOMPARE(doctorInfo.at("source_dir"), MetaValue{"../../../sglx"});
         MetaStringMap syncFiles;
         syncFiles["imec0"] = "imec0-samplecount.tsync";
         QCOMPARE(sglxData->attributes().at("sync_files"), MetaValue{syncFiles});
@@ -899,6 +902,44 @@ private Q_SLOTS:
         QVERIFY(rreport != nullptr);
         QVERIFY(rreport->external.first().integrated);
         QVERIFY(!rreport->needsAction());
+    }
+
+    void runMakePathsRelative_data()
+    {
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<QString>("baseDir");
+        QTest::addColumn<QString>("rootDir");
+        QTest::addColumn<QString>("expected");
+
+        const auto coll = QStringLiteral("/data/m1/coll");
+        const auto root = QStringLiteral("/data");
+        QTest::newRow("below-base") << "Unable to write /data/m1/coll/videos/cam.tsync: full" << coll << root
+                                    << "Unable to write videos/cam.tsync: full";
+        QTest::newRow("outside-base") << "Moved /data/sglx/run_g0 to spikeglx/sglx-data/run_g0" << coll << root
+                                      << "Moved ../../sglx/run_g0 to spikeglx/sglx-data/run_g0";
+        QTest::newRow("relative-untouched")
+            << "intan/data/x.rhd: cut off" << coll << root << "intan/data/x.rhd: cut off";
+        QTest::newRow("name-repeated") << "Moved /data/m1/data/run_g0 to x" << coll << root
+                                       << "Moved ../data/run_g0 to x";
+        QTest::newRow("sibling-names") << "/data/m1/coll.bak/x and /data/m1/coll2/y" << coll << root
+                                       << "../coll.bak/x and ../coll2/y";
+        QTest::newRow("base-quoted") << "Unable to read directory '/data/m1/coll': denied" << coll << coll
+                                     << "Unable to read directory '.': denied";
+        QTest::newRow("base-at-end") << "Unable to sync /data/m1" << coll << root << "Unable to sync ..";
+        QTest::newRow("trailing-slashes") << "see /data/m1/coll/a" << "/data/m1/coll/" << "/data/"
+                                          << "see a";
+        QTest::newRow("root-is-fs-root") << "Moved /sglx/run_g0 to videos/ x" << "/rec/coll" << "/"
+                                         << "Moved ../../sglx/run_g0 to videos/ x";
+        QTest::newRow("outside-root") << "see /other/place" << coll << root << "see /other/place";
+    }
+
+    void runMakePathsRelative()
+    {
+        QFETCH(QString, text);
+        QFETCH(QString, baseDir);
+        QFETCH(QString, rootDir);
+        QFETCH(QString, expected);
+        QCOMPARE(makePathsRelative(text, baseDir, rootDir), expected);
     }
 
     void runCancelScan()

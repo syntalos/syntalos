@@ -854,7 +854,7 @@ std::expected<ScanResult, Error> scanDirectory(const QString &rootDir, const Sca
         return std::unexpected(QStringLiteral("%1 is not a directory.").arg(rootDir));
 
     ScanResult result;
-    result.rootDir = rootInfo.absoluteFilePath();
+    result.rootDir = QDir::cleanPath(rootInfo.absoluteFilePath());
 
     QStringList collectionDirs;
     if (auto r = findCollectionsAndData(result.rootDir, progress, collectionDirs, result); !r)

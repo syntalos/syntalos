@@ -23,6 +23,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QLocale>
+#include <algorithm>
+#include <QPair>
+#include <QList>
+#include <QRegularExpression>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -92,6 +96,55 @@ QString formatBytes(qint64 bytes)
 QString formatSeconds(qint64 msec)
 {
     return QString::number(msec / 1000.0, 'f', 0);
+}
+
+QString makePathsRelative(const QString &text, const QString &baseDir, const QString &rootDir)
+{
+    const auto startDir = QDir::cleanPath(baseDir);
+    const auto topDir = QDir::cleanPath(rootDir);
+
+    // the base directory and the directories above it up to the scanned one,
+    // with the relative path that replaces each of them
+    QList<QPair<QString, QString>> dirs;
+    QString relDir;
+    for (auto dir = startDir;;) {
+        dirs.append({dir, relDir});
+        const auto parent = QFileInfo(dir).absolutePath();
+        if (dir == topDir || parent == dir || !dir.startsWith(topDir))
+            break;
+        dir = parent;
+        relDir = relDir.isEmpty() ? QStringLiteral("..") : relDir + QStringLiteral("/..");
+    }
+
+    QStringList alternatives;
+    for (const auto &[dir, rel] : std::as_const(dirs)) {
+        if (dir == QStringLiteral("/"))
+            alternatives.append(QStringLiteral("(?=/[^\\s/])"));
+        else
+            alternatives.append(QRegularExpression::escape(dir));
+    }
+    // a directory is only matched where a path starts, and when its name ends there
+    const QRegularExpression re(QStringLiteral("(?<![^\\s'\"(\\[`=:])(%1)(/(?=[^\\s/])|(?![\\w+-]|\\.[\\w+-]))")
+                                    .arg(alternatives.join(QLatin1Char('|'))));
+
+    QString res;
+    qsizetype pos = 0;
+    auto it = re.globalMatch(text);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        res += text.mid(pos, m.capturedStart() - pos);
+        pos = m.capturedEnd();
+
+        const auto dir = m.captured(1).isEmpty() ? QStringLiteral("/") : m.captured(1);
+        const auto entry = std::ranges::find(dirs, dir, &QPair<QString, QString>::first);
+        const auto &rel = entry->second;
+        if (m.captured(2).isEmpty())
+            res += rel.isEmpty() ? QStringLiteral(".") : rel;
+        else if (!rel.isEmpty())
+            res += rel + QLatin1Char('/');
+    }
+    res += text.mid(pos);
+    return res;
 }
 
 } // namespace EdlDoctor

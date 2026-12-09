@@ -78,4 +78,10 @@ QString formatBytes(qint64 bytes);
  */
 QString formatSeconds(qint64 msec);
 
+/**
+ * Rewrite all absolute paths in a text that are below rootDir to be relative to baseDir.
+ * baseDir has to be rootDir or a directory below it.
+ */
+QString makePathsRelative(const QString &text, const QString &baseDir, const QString &rootDir);
+
 } // namespace EdlDoctor
