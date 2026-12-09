@@ -170,7 +170,7 @@ QString metaString(const std::map<std::string, MetaValue> &attrs, const std::str
     const auto it = attrs.find(key);
     if (it == attrs.end())
         return {};
-    return QString::fromStdString(it->second.get<std::string>().value_or({}));
+    return QString::fromStdString(it->second.get<std::string>().value_or(std::string{}));
 }
 
 std::optional<int64_t> metaInt(const std::map<std::string, MetaValue> &attrs, const std::string &key)

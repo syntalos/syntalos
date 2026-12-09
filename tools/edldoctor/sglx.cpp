@@ -146,7 +146,7 @@ QString SglxSource::recordingName(const EDLDataset &dset) const
     const auto it = attrs.find("remote_run_name");
     if (it == attrs.end())
         return {};
-    return QString::fromStdString(it->second.get<std::string>().value_or({}));
+    return QString::fromStdString(it->second.get<std::string>().value_or(std::string{}));
 }
 
 QString SglxSource::groupNameFor(const QString &datasetName) const
