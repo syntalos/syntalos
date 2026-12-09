@@ -21,6 +21,7 @@
 
 #include <KTar>
 #include <QDir>
+#include <QFileInfo>
 #include <QTemporaryFile>
 #include <utility>
 #include <cerrno>
@@ -243,6 +244,12 @@ auto loadProjectConfiguration(
     StatusMessageFn statusFn) -> std::expected<void, QString>
 {
     auto log = getLogger("board.load");
+
+    // we always save to a file with a .syct suffix, so refuse loading files without one
+    if (!fileName.endsWith(".syct"))
+        return std::unexpected(
+            QStringLiteral("Refusing to load '%1': Syntalos project files must have a .syct file extension.")
+                .arg(QFileInfo(fileName).fileName()));
 
     KTar tar(fileName);
     if (!tar.open(QIODevice::ReadOnly))
