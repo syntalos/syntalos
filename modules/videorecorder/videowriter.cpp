@@ -936,8 +936,14 @@ void VideoWriter::initializeInternal()
                 svtAv1Params += ':';
             svtAv1Params += std::format("lp={}", vw_svtav1_parallelism_level(d->codecProps.threadCount()));
         }
-        if (!svtAv1Params.empty())
+        if (!svtAv1Params.empty()) {
             av_dict_set(&codecopts, "svtav1-params", svtAv1Params.c_str(), 0);
+
+            // FFmpeg only logs a warning for SVT-AV1 parameters that the library rejects,
+            // e.g. "lossless" on SVT-AV1 < 3.0, and then encodes without them.
+            // Make opening the encoder fail in that case instead.
+            d->cctx->err_recognition |= AV_EF_EXPLODE;
+        }
     }
 
     // the speed preset is empty if the encoder has none, which includes all VA-API encoders
