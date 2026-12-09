@@ -1375,6 +1375,7 @@ public:
             kv["sy_experiment_id"] = value(experimentId);
             kv["sy_run_name"] = value(runName);
             kv["sy_module_name"] = value(mod.moduleName());
+            kv["sy_dataset_name"] = blank ? std::string() : dataset->name();
             kv["sy_instance_id"] = value(instanceId);
             if (isEphemeralRun)
                 kv["sy_ephemeral_run"] = blank ? std::string() : "true";
