@@ -30,6 +30,7 @@
 #include <QMessageBox>
 #include <QProcess>
 #include <QTimer>
+#include <algorithm>
 
 #include "equeueshared.h"
 #include "utils/misc.h"
@@ -149,7 +150,9 @@ public:
         videoWriter->setContainer(m_settingsDialog->videoContainer());
 
         auto codecProps = m_settingsDialog->codecProps();
-        codecProps.setThreadCount((potentialNoaffinityCPUCount() >= 2) ? potentialNoaffinityCPUCount() : 2);
+        // Live encoding has to keep up with the cameras even if the machine is busy. With fewer than
+        // 6 threads, SVT-AV1 would run at a level of parallelism that is too slow for that.
+        codecProps.setThreadCount(std::max(6, static_cast<int>(potentialNoaffinityCPUCount())));
 
         if (m_settingsDialog->deferredEncoding()) {
             // Deferred encoding is enabled, so we store a fast lossless intermediate file now

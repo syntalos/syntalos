@@ -127,8 +127,10 @@ VideoContainer stringToVideoContainer(const std::string &str)
 }
 
 /**
- * Map a thread count to an SVT-AV1 level of parallelism (1-6), using the same
- * core count ranges that SVT-AV1 uses to select its default level.
+ * Map a thread count to an SVT-AV1 level of parallelism, using the same core count
+ * ranges that SVT-AV1 uses to select its default level.
+ * We never select the highest level 6: it needs about 30% more memory than level 5
+ * (twice as much once frames queue up) without encoding any faster.
  */
 static int vw_svtav1_parallelism_level(int threadBudget)
 {
@@ -140,9 +142,7 @@ static int vw_svtav1_parallelism_level(int threadBudget)
         return 3;
     if (threadBudget <= 11)
         return 4;
-    if (threadBudget <= 23)
-        return 5;
-    return 6;
+    return 5;
 }
 
 /**
