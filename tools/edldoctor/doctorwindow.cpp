@@ -50,6 +50,14 @@ QString htmlEscape(const QString &s)
     return s.toHtmlEscaped();
 }
 
+/**
+ * HTML for a file path, in monospace to set it apart from the text around it.
+ */
+QString pathHtml(const QString &path)
+{
+    return QStringLiteral("<code>%1</code>").arg(QDir::toNativeSeparators(path).toHtmlEscaped());
+}
+
 QString stateDescription(const CollectionReport &c)
 {
     switch (c.state) {
@@ -246,7 +254,7 @@ void DoctorWindow::startScan()
     const auto dir = QDir::fromNativeSeparators(ui->dirEdit->text().trimmed());
     m_cancel = false;
     m_cancelRequested = false;
-    ui->scanLabel->setText(dir);
+    ui->scanLabel->setText(pathHtml(dir));
     showPage(ui->scanPage);
 
     m_worker.reset(QThread::create([this, dir]() {
@@ -255,7 +263,7 @@ void DoctorWindow::startScan()
             // only show every 20th directory, to not flood the UI with updates
             if (count++ % 20 == 0)
                 QMetaObject::invokeMethod(this, [this, current]() {
-                    ui->scanLabel->setText(current);
+                    ui->scanLabel->setText(pathHtml(current));
                 });
             return !m_cancel.load();
         });
@@ -382,9 +390,9 @@ void DoctorWindow::populateFindings()
     const auto numCollections = scan.collections.size();
     auto summary = (numCollections == 1 ? tr("1 recording found in %1.")
                                         : tr("%1 recordings found in %2.").arg(numCollections))
-                       .arg(htmlEscape(scan.rootDir));
+                       .arg(pathHtml(scan.rootDir));
     if (numCollections == 0)
-        summary = tr("No recordings were found in %1.").arg(htmlEscape(scan.rootDir));
+        summary = tr("No recordings were found in %1.").arg(pathHtml(scan.rootDir));
     else if (actionable == 0)
         summary += QStringLiteral(" ") + tr("Nothing needs to be done.");
     else
@@ -451,8 +459,8 @@ void DoctorWindow::showDetails(const QString &collectionPath)
         return;
     }
 
-    ui->detailsTitleLabel->setText(QStringLiteral("<b>%1</b><br/>%2")
-                                       .arg(htmlEscape(QFileInfo(report->path).fileName()), htmlEscape(report->path)));
+    ui->detailsTitleLabel->setText(
+        QStringLiteral("<b>%1</b><br/>%2").arg(htmlEscape(QFileInfo(report->path).fileName()), pathHtml(report->path)));
 
     const bool editable = report->recoverable() && !report->collectionFinished;
     ui->infoForm->setVisible(editable);
@@ -499,9 +507,9 @@ void DoctorWindow::showDetails(const QString &collectionPath)
         QString fixes;
         QString leftAlone;
         for (const auto &issue : report->issues) {
-            const auto line = QStringLiteral("<li><i>%1</i>: %2</li>")
+            const auto line = QStringLiteral("<li>%1: %2</li>")
                                   .arg(
-                                      htmlEscape(QDir(report->path).relativeFilePath(issue.path)),
+                                      pathHtml(QDir(report->path).relativeFilePath(issue.path)),
                                       htmlEscape(issue.message));
             if (issue.reportOnly())
                 leftAlone += line;
@@ -545,7 +553,7 @@ void DoctorWindow::showDetails(const QString &collectionPath)
                     .arg(htmlEscape(link.groupName));
         for (const auto &m : link.data) {
             const auto &data = m_scan->externalData[m.dataIndex];
-            auto line = QStringLiteral("%1 (%2)").arg(htmlEscape(data.path), formatBytes(data.totalBytes));
+            auto line = QStringLiteral("%1 (%2)").arg(pathHtml(data.path), formatBytes(data.totalBytes));
             if (!data.complete)
                 line += tr(" – <b>incomplete</b>: some files are smaller than %1 recorded, or are missing. "
                            "The copy may not have finished.")
@@ -584,14 +592,14 @@ void DoctorWindow::populateReview()
     QString html = tr("<p>The following changes will be made.</p>");
     if (std::ranges::any_of(plans, &RepairPlan::recover))
         html += tr("<p>Data files are repaired where they are. Everything that is changed or cut off is kept in "
-                   "a folder named <i>%1</i> inside each repaired recording, together with a report of all "
+                   "a folder named <code>%1</code> inside each repaired recording, together with a report of all "
                    "changes.</p>")
                     .arg(QLatin1StringView(DOCTOR_DIR_NAME));
 
     // bytes to copy and one of the destination paths, by the device the data is copied to
     QHash<QByteArray, QPair<qint64, QString>> copyBytes;
     for (const auto &plan : plans) {
-        html += QStringLiteral("<h3>%1</h3><ul>").arg(htmlEscape(plan.collectionPath));
+        html += QStringLiteral("<h3>%1</h3><ul>").arg(pathHtml(plan.collectionPath));
         for (const auto &line : describePlan(plan, *m_scan))
             html += QStringLiteral("<li>%1</li>").arg(htmlEscape(line));
         html += QStringLiteral("</ul>");
@@ -617,7 +625,7 @@ void DoctorWindow::populateReview()
     for (const auto &[bytes, path] : std::as_const(copyBytes)) {
         const QStorageInfo target(path);
         html += tr("<p>%1 of external data will be copied to the disk at %2, which can take a while.</p>")
-                    .arg(formatBytes(bytes), htmlEscape(target.rootPath()));
+                    .arg(formatBytes(bytes), pathHtml(target.rootPath()));
         if (target.bytesAvailable() < bytes)
             html += tr("<p><b>There is not enough free space on it:</b> only %1 are available.</p>")
                         .arg(formatBytes(target.bytesAvailable()));
@@ -643,12 +651,12 @@ void DoctorWindow::startWork()
         QStringList errors;
         for (int i = 0; i < plans.size(); ++i) {
             if (m_cancel.load()) {
-                errors.append(tr("%1: not changed, because you cancelled.").arg(plans[i].collectionPath));
+                errors.append(tr("%1: not changed, because you cancelled.").arg(pathHtml(plans[i].collectionPath)));
                 continue;
             }
             const auto collPath = plans[i].collectionPath;
             QMetaObject::invokeMethod(this, [this, collPath, i, n = plans.size()]() {
-                ui->workLabel->setText(tr("Recording %1 of %2: %3").arg(i + 1).arg(n).arg(collPath));
+                ui->workLabel->setText(tr("Recording %1 of %2: %3").arg(i + 1).arg(n).arg(pathHtml(collPath)));
                 ui->workProgress->setRange(0, 0);
                 appendLog(QStringLiteral("== %1").arg(collPath));
             });
@@ -676,7 +684,7 @@ void DoctorWindow::startWork()
             if (res && res->has_value())
                 reports.append(res->value());
             else if (!res)
-                errors.append(QStringLiteral("%1: %2").arg(collPath, res.error().message));
+                errors.append(QStringLiteral("%1: %2").arg(pathHtml(collPath), htmlEscape(res.error().message)));
         }
         QMetaObject::invokeMethod(this, [this, reports, errors]() {
             onWorkFinished(reports, errors);
@@ -701,14 +709,14 @@ void DoctorWindow::onWorkFinished(const QStringList &reports, const QStringList 
     } else {
         html += tr("<p><b>Not everything could be done:</b></p><ul>");
         for (const auto &error : errors)
-            html += QStringLiteral("<li>%1</li>").arg(htmlEscape(error));
+            html += QStringLiteral("<li>%1</li>").arg(error);
         html += QStringLiteral("</ul>");
     }
     if (!reports.isEmpty()) {
         html += tr("<p>A report of the changes was written into each repaired recording:</p><ul>");
         for (const auto &r : reports)
             html += QStringLiteral("<li><a href=\"%1\">%2</a></li>")
-                        .arg(QUrl::fromLocalFile(r).toString(), htmlEscape(r));
+                        .arg(QUrl::fromLocalFile(r).toString(), pathHtml(r));
         html += QStringLiteral("</ul>");
     }
     html += tr("<p>The log of everything that was done:</p><pre>%1</pre>").arg(htmlEscape(ui->logView->toPlainText()));
