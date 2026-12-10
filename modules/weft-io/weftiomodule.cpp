@@ -231,8 +231,8 @@ public:
         m_dlg->scanDevices();
 
         // a new tty may not be fully set up yet (or be probed by ModemManager), so look once more later
-        if (kind == UsbHotplugEventKind::DEVICE_ARRIVED)
-            QTimer::singleShot(1500, this, [this] {
+        if (kind == UsbHotplugEventKind::DEVICE_ARRIVED || kind == UsbHotplugEventKind::DEVICES_CHANGE)
+            QTimer::singleShot(1000, this, [this] {
                 if (!m_running)
                     m_dlg->scanDevices();
             });

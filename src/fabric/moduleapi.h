@@ -1189,6 +1189,10 @@ protected:
      * @brief Handle USB hotplug events
      *
      * This function is called by the engine when a new USB device appears or leaves.
+     * The engine waits until no new USB events have arrived for 500 msec (but at most 3 sec
+     * after the first event) before calling it, to give drivers time to set up their device
+     * nodes. Multiple events within that time are merged into one call, with DEVICES_CHANGE
+     * as kind if devices both appeared and left.
      * Its call is deferred when an experiment is running and dispatched after a run
      * has completed.
      */

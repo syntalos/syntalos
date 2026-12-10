@@ -87,6 +87,12 @@ using namespace Syntalos;
 // Convenience macro for e.g. threads that want to access the engine logger
 #define getEngineLog getLogger("engine")
 
+// Time without new USB hotplug events before we notify modules, so device drivers can bind
+// and set up device nodes, and a burst of events (e.g. from a hub) is merged into one.
+static constexpr int USB_HOTPLUG_SETTLE_MSEC = 500;
+// Upper limit for the time between the first pending USB hotplug event and the notification
+static constexpr int USB_HOTPLUG_MAX_DELAY_MSEC = 3000;
+
 static int engineUsbHotplugDispatchCB(
     struct libusb_context *ctx,
     struct libusb_device *dev,
@@ -419,6 +425,13 @@ public:
     libusb_context *usbCtx;
     libusb_hotplug_callback_handle usbHotplugCBHandle;
     QTimer *usbEventsTimer;
+
+    // pending (not yet dispatched) USB hotplug events
+    QTimer *usbDispatchTimer;
+    QElapsedTimer usbPendingSince;
+    uint usbPendingCount{0};
+    bool usbArrivedPending{false};
+    bool usbLeftPending{false};
 };
 #pragma GCC diagnostic pop
 
@@ -508,6 +521,9 @@ Engine::Engine(QWidget *parentWidget)
     // register dispatch callback for USB hotplug events
     d->usbEventsTimer = new QTimer;
     d->usbEventsTimer->setInterval(10);
+    d->usbDispatchTimer = new QTimer(this);
+    d->usbDispatchTimer->setSingleShot(true);
+    connect(d->usbDispatchTimer, &QTimer::timeout, this, &Engine::dispatchUsbHotplugEvent);
     int rc = libusb_hotplug_register_callback(
         d->usbCtx,
         (libusb_hotplug_event)(LIBUSB_HOTPLUG_EVENT_DEVICE_ARRIVED | LIBUSB_HOTPLUG_EVENT_DEVICE_LEFT),
@@ -1305,19 +1321,57 @@ Engine::ModuleRunOrder Engine::createModuleRunOrder() const
     return order;
 }
 
-void Engine::notifyUsbHotplugEvent(UsbHotplugEventKind kind) const
+void Engine::notifyUsbHotplugEvent(UsbHotplugEventKind kind)
 {
     if (kind == UsbHotplugEventKind::NONE)
         return;
+
+    if (kind == UsbHotplugEventKind::DEVICE_ARRIVED || kind == UsbHotplugEventKind::DEVICES_CHANGE)
+        d->usbArrivedPending = true;
+    if (kind == UsbHotplugEventKind::DEVICE_LEFT || kind == UsbHotplugEventKind::DEVICES_CHANGE)
+        d->usbLeftPending = true;
+    if (d->usbPendingCount == 0)
+        d->usbPendingSince.start();
+    d->usbPendingCount++;
+
+    // restart the settle time with every new event, but do not exceed the maximum delay
+    const auto remainingMsec = std::max<qint64>(0, USB_HOTPLUG_MAX_DELAY_MSEC - d->usbPendingSince.elapsed());
+    d->usbDispatchTimer->start(static_cast<int>(std::min<qint64>(USB_HOTPLUG_SETTLE_MSEC, remainingMsec)));
+}
+
+void Engine::dispatchUsbHotplugEvent()
+{
+    if (d->usbPendingCount == 0)
+        return;
     if (d->active || d->running) {
-        // we are running, we must not dispatch the event
+        // we must not notify modules while running, the events are dispatched after the run
         return;
     }
 
-    // Notify modules via a queued invocation so the libusb hotplug/timer callback
-    // returns before any module runs its handler. Without this deferral, a module
-    // could open a modal dialog (e.g. QMessageBox) from within the callback, which
-    // creates a nested event loop and can crash GLX context creation.
+    UsbHotplugEventKind kind;
+    if (d->usbArrivedPending && d->usbLeftPending)
+        kind = UsbHotplugEventKind::DEVICES_CHANGE;
+    else if (d->usbArrivedPending)
+        kind = UsbHotplugEventKind::DEVICE_ARRIVED;
+    else
+        kind = UsbHotplugEventKind::DEVICE_LEFT;
+
+    LOG_DEBUG(
+        d->log,
+        "Notifying modules of USB hotplug event: {} (merged {} event(s) within {} msec)",
+        kind == UsbHotplugEventKind::DEVICES_CHANGE   ? "devices changed"
+        : kind == UsbHotplugEventKind::DEVICE_ARRIVED ? "device arrived"
+                                                      : "device left",
+        d->usbPendingCount,
+        d->usbPendingSince.elapsed());
+    d->usbPendingCount = 0;
+    d->usbArrivedPending = false;
+    d->usbLeftPending = false;
+
+    // Notify modules via a queued invocation so this timer callback returns before
+    // any module runs its handler. Without this deferral, a module could open a modal
+    // dialog (e.g. QMessageBox) from within the callback, which creates a nested event
+    // loop and can crash GLX context creation.
     for (auto mod : d->presentModules) {
         QMetaObject::invokeMethod(
             mod,
@@ -2434,9 +2488,16 @@ bool Engine::runInternal(const QString &exportDirPath, const Uuid &recordingIdOv
     // pause USB hotplug dispatch for the duration of this run
     d->active = true;
     d->usbEventsTimer->stop();
+    d->usbDispatchTimer->stop();
     auto engineActiveCleanup = syScopeGuard([this]() {
         d->active = false;
         d->usbEventsTimer->start();
+
+        // notify about events that were still pending when the run started
+        if (d->usbPendingCount > 0) {
+            d->usbPendingSince.start();
+            d->usbDispatchTimer->start(USB_HOTPLUG_SETTLE_MSEC);
+        }
     });
 
     // reset failure reason, in case one was set from a previous run

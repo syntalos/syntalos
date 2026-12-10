@@ -174,7 +174,7 @@ public:
     bool saveInternalDiagnostics() const;
     void setSaveInternalDiagnostics(bool save);
 
-    void notifyUsbHotplugEvent(UsbHotplugEventKind kind) const;
+    void notifyUsbHotplugEvent(UsbHotplugEventKind kind);
 
 public slots:
     /**
@@ -239,6 +239,7 @@ private slots:
     void onDiskspaceMonitorEvent();
     void onMemoryMonitorEvent();
     void onBufferMonitorEvent();
+    void dispatchUsbHotplugEvent();
 
 private:
     class Private;
