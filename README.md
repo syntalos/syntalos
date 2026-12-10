@@ -1,13 +1,11 @@
+<h1 align="center">
+  <img src="data/syntalos.svg" width="128" alt=""/><br/>
+  Syntalos
+</h1>
+
 <p align="center">
-  <img src="data/syntalos.svg" width="128" alt="Syntalos logo"/>
+  Synchronized multi-modal data acquisition and flexible control for scientific experiments
 </p>
-
-<h1 align="center">Syntalos</h1>
-
-<p align="center">
-  Precisely synchronized multi-modal data acquisition and closed-loop interventions for scientific experiments
-</p>
-
 <p align="center">
   <a href="https://github.com/syntalos/syntalos/actions/workflows/build-test.yml"><img src="https://github.com/syntalos/syntalos/actions/workflows/build-test.yml/badge.svg" alt="Build Test"/></a>
   <a href="https://cloudsmith.com"><img src="https://img.shields.io/badge/OSS%20hosting%20by-cloudsmith-blue?logo=cloudsmith&style=flat-square" alt="Hosted By: Cloudsmith"/></a>
