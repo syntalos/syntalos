@@ -124,17 +124,24 @@ void LcSettingsDialog::updateValues()
     const auto prevCamId = m_camera->cameraId();
     const auto prevPixFmtName = m_pixFmtName;
 
-    ui->cameraComboBox->clear();
-    for (const auto &camInfo : LcCamera::availableCameras())
-        ui->cameraComboBox->addItem(camInfo.first, camInfo.second);
+    {
+        // repopulate without the intermediate selections resetting the camera ID
+        const QSignalBlocker blocker(ui->cameraComboBox);
+        ui->cameraComboBox->clear();
+        for (const auto &camInfo : LcCamera::availableCameras())
+            ui->cameraComboBox->addItem(camInfo.first, camInfo.second);
 
-    for (int i = 0; i < ui->cameraComboBox->count(); i++) {
-        if (ui->cameraComboBox->itemData(i).toString() == prevCamId) {
-            ui->cameraComboBox->setCurrentIndex(i);
-            on_cameraComboBox_currentIndexChanged(i);
-            break;
+        int camIndex = ui->cameraComboBox->findData(prevCamId);
+        if (camIndex < 0 && !prevCamId.isEmpty()) {
+            // keep a selected camera that is not connected, so it is used again once it is plugged in
+            ui->cameraComboBox->addItem(QStringLiteral("%1 (not connected)").arg(prevCamId), prevCamId);
+            camIndex = ui->cameraComboBox->count() - 1;
         }
+        if (camIndex < 0 && ui->cameraComboBox->count() > 0)
+            camIndex = 0;
+        ui->cameraComboBox->setCurrentIndex(camIndex);
     }
+    on_cameraComboBox_currentIndexChanged(ui->cameraComboBox->currentIndex());
 
     setPixelFormatName(prevPixFmtName);
 
@@ -159,10 +166,14 @@ void LcSettingsDialog::on_cameraComboBox_currentIndexChanged(int)
     refreshControls();
 }
 
-void LcSettingsDialog::on_captureFormatComboBox_currentIndexChanged(int)
+void LcSettingsDialog::on_captureFormatComboBox_currentIndexChanged(int index)
 {
-    m_pixFmtName = ui->captureFormatComboBox->currentText();
-    m_camera->setPixelFormat(m_pixFmtName);
+    // without any selectable format (e.g. while the camera is not connected) we keep
+    // the previous one, so it can be restored once the camera is available again
+    if (index >= 0) {
+        m_pixFmtName = ui->captureFormatComboBox->currentText();
+        m_camera->setPixelFormat(m_pixFmtName);
+    }
 
     // the set of supported frame sizes depends on the pixel format, so refresh them here
     refreshResolutions();

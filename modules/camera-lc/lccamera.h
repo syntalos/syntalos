@@ -22,6 +22,7 @@
 #include <expected>
 
 #include <QList>
+#include <QObject>
 #include <QPair>
 #include <QSize>
 #include <QString>
@@ -45,6 +46,26 @@ struct LcControlRange {
 };
 
 class LcCameraData;
+
+/**
+ * @brief Notifies about cameras appearing or disappearing.
+ *
+ * Relays the hotplug signals of the process-wide libcamera CameraManager
+ * to the thread that created the monitor (the GUI thread).
+ */
+class LcCameraMonitor : public QObject
+{
+    Q_OBJECT
+
+public:
+    static LcCameraMonitor *instance();
+
+signals:
+    void camerasChanged();
+
+private:
+    explicit LcCameraMonitor();
+};
 
 /**
  * @brief libcamera-backed camera abstraction.

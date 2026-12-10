@@ -50,6 +50,15 @@ public:
         m_camSettingsWindow->setWindowIcon(info->icon());
         addSettingsWindow(m_camSettingsWindow);
 
+        // libcamera notices cameras only once their driver has set them up, so we follow its
+        // hotplug notifications instead of the engine's USB hotplug events
+        connect(LcCameraMonitor::instance(), &LcCameraMonitor::camerasChanged, this, [this]() {
+            // the camera is in use by a run, so we must not query or reconfigure it
+            if (hasWorker() || m_camera->isConnected())
+                return;
+            m_camSettingsWindow->updateValues();
+        });
+
         // set initial window titles
         setName(name());
     }
@@ -254,14 +263,6 @@ public:
 
         m_camSettingsWindow->updateValues();
         return true;
-    }
-
-    void usbHotplugEvent(UsbHotplugEventKind) override
-    {
-        // the camera is in use by a run, so we must not query or reconfigure it
-        if (hasWorker())
-            return;
-        m_camSettingsWindow->updateValues();
     }
 };
 

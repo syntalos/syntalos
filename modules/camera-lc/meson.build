@@ -2,9 +2,9 @@
 
 module_hdr = [
     'libcameramodule.h',
-    'lccamera.h',
 ]
 module_moc_hdr = [
+    'lccamera.h',
     'lcsettingsdialog.h',
 ]
 

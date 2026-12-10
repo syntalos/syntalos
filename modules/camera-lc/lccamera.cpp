@@ -186,6 +186,37 @@ static std::shared_ptr<CameraManager> globalCameraManager()
     return manager;
 }
 
+LcCameraMonitor::LcCameraMonitor()
+    : QObject(nullptr)
+{
+    auto mgr = globalCameraManager();
+    if (!mgr)
+        return;
+
+    // libcamera emits these from its own thread, so queue the notification to our thread
+    auto notify = [this](const std::shared_ptr<Camera> &) {
+        QMetaObject::invokeMethod(
+            this,
+            [this] {
+                Q_EMIT camerasChanged();
+            },
+            Qt::QueuedConnection);
+    };
+    mgr->cameraAdded.connect(this, notify);
+    mgr->cameraRemoved.connect(this, notify);
+}
+
+/**
+ * @brief The process-wide camera monitor. Must first be called from the GUI thread.
+ *
+ * Like the CameraManager, the monitor is kept alive for the whole process lifetime.
+ */
+LcCameraMonitor *LcCameraMonitor::instance()
+{
+    static auto monitor = new LcCameraMonitor();
+    return monitor;
+}
+
 struct MappedPlane {
     void *base;
     size_t length;
