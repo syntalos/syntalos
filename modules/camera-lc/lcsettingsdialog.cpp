@@ -173,17 +173,37 @@ void LcSettingsDialog::refreshResolutions()
     const auto frameSizes = m_camera->readFrameSizes(m_pixFmtName);
     const auto currentRes = m_camera->resolution();
 
-    ui->resolutionComboBox->clear();
-    int selectIndex = 0;
-    for (const auto &size : frameSizes) {
-        ui->resolutionComboBox->addItem(
-            QStringLiteral("%1 x %2").arg(size.width).arg(size.height),
-            QVariant(QSize(size.width, size.height)));
-        if (size.width == currentRes.width && size.height == currentRes.height)
-            selectIndex = ui->resolutionComboBox->count() - 1;
+    {
+        // repopulate without the intermediate selections replacing the camera's resolution
+        const QSignalBlocker blocker(ui->resolutionComboBox);
+        ui->resolutionComboBox->clear();
+        int selectIndex = 0;
+        for (const auto &size : frameSizes) {
+            ui->resolutionComboBox->addItem(
+                QStringLiteral("%1 x %2").arg(size.width).arg(size.height),
+                QVariant(QSize(size.width, size.height)));
+            if (size.width == currentRes.width && size.height == currentRes.height)
+                selectIndex = ui->resolutionComboBox->count() - 1;
+        }
+        if (ui->resolutionComboBox->count() > 0)
+            ui->resolutionComboBox->setCurrentIndex(selectIndex);
     }
-    if (ui->resolutionComboBox->count() > 0)
-        ui->resolutionComboBox->setCurrentIndex(selectIndex);
+    on_resolutionComboBox_currentIndexChanged(ui->resolutionComboBox->currentIndex());
+}
+
+void LcSettingsDialog::on_resolutionComboBox_currentIndexChanged(int index)
+{
+    // without any selectable resolution (e.g. while the camera is not connected) we keep
+    // the previous one, so it can be restored once the camera is available again
+    if (index < 0)
+        return;
+    const auto size = ui->resolutionComboBox->currentData().toSize();
+    m_camera->setResolution(cv::Size(size.width(), size.height()));
+}
+
+void LcSettingsDialog::on_fpsSpinBox_valueChanged(double value)
+{
+    m_camera->setFramerate(value);
 }
 
 void LcSettingsDialog::refreshControls()

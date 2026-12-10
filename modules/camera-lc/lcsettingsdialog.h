@@ -54,6 +54,8 @@ public:
 private slots:
     void on_cameraComboBox_currentIndexChanged(int index);
     void on_captureFormatComboBox_currentIndexChanged(int index);
+    void on_resolutionComboBox_currentIndexChanged(int index);
+    void on_fpsSpinBox_valueChanged(double value);
 
     void on_autoExposureCheckBox_toggled(bool checked);
     void on_sbExposure_valueChanged(double value);
