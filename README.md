@@ -1,24 +1,35 @@
-Syntalos
-========
+<p align="center">
+  <img src="data/syntalos.svg" width="128" alt="Syntalos logo"/>
+</p>
+
+<h1 align="center">Syntalos</h1>
+
+<p align="center">
+  Precisely synchronized multi-modal data acquisition and closed-loop interventions for scientific experiments
+</p>
+
+<p align="center">
+  <a href="https://github.com/syntalos/syntalos/actions/workflows/build-test.yml"><img src="https://github.com/syntalos/syntalos/actions/workflows/build-test.yml/badge.svg" alt="Build Test"/></a>
+  <a href="https://cloudsmith.com"><img src="https://img.shields.io/badge/OSS%20hosting%20by-cloudsmith-blue?logo=cloudsmith&style=flat-square" alt="Hosted By: Cloudsmith"/></a>
+</p>
+
+Syntalos is a software for timestamp-synchronized parallel data acquisition from diverse data sources,
+such as cameras, microendoscopes, Intan/OpenEphys electrophysiology amplifiers or Firmata-based serial interfaces.
+Closed-loop interventions can be defined by the user via the built-in Python scripting support.
+Syntalos is specifically designed for (neuro)scientific in vivo behavior experiments, but has also been used
+in a variety of other scenarios for data acquisition.
 
 [![Syntalos Screenshot](contrib/screenshots/v0.8.4-ui-overview.png "Syntalos")](https://github.com/syntalos/syntalos/tree/master/contrib/screenshots)
-![Build Test](https://github.com/syntalos/syntalos/actions/workflows/build-test.yml/badge.svg)
-[![Hosted By: Cloudsmith](https://img.shields.io/badge/OSS%20hosting%20by-cloudsmith-blue?logo=cloudsmith&style=flat-square)](https://cloudsmith.com)
-
-Syntalos (formerly known as MazeAmaze) is a software for timestamp-synchronized parallel data acquisition from diverse data sources,
-such as cameras, microendoscopes, Intan electrophysiology amplifiers or Firmata-based serial interfaces.
-The software also allows user-defined closed-loop interventions via its built-in Python scripting support.
-It is specifically designed for use in (neuro)scientific in vivo behavior experiments.
 
 Syntalos is built with a set of core principles in mind:
- * Timestamps of all data sources of an experiment should be synchronized (within tolerance limits), so data at
-   specific points in time can be directly compared. If hardware synchronization is unavailable, a software solution is used.
- * A data acquisition task must not block a different acquisition or processing task.
- * Data is stored in a fixed directory structure (Experiment Directory Layout, EDL) with all metadata alongside the data.
- * The software must account for experimenter error and have sane failure modes (autocorrect bad experimenter input, never have a component fail silently, ...)
- * The software must never auto-adjust parameters without logging the fact
- * Syntalos is Linux-native: It is written to be run on Linux, which enables it to make use of some beneficial Linux-specific functionality
-   to increase its robustness or performance (a Windows port is likely possible, but would need extensive testing).
+ * **Synchronized timestamps:** All data sources of an experiment are synchronized (within tolerance limits), so data at
+   specific points in time can be compared directly. If hardware synchronization is unavailable, a software solution is used.
+ * **Nothing blocks:** A data acquisition task must not block a different acquisition or processing task.
+ * **Self-describing data:** Data is stored in a fixed directory structure ([Experiment Directory Layout, EDL](https://edl.readthedocs.io/)) with all metadata alongside it.
+ * **Sane failure modes:** The software must account for experimenter error (autocorrect bad input, never let a component fail silently, ...).
+ * **No silent changes:** Parameters are never auto-adjusted without logging the fact or warning about it.
+ * **Linux-native:** Syntalos is written for Linux and makes use of some Linux-specific functionality to increase its
+   robustness and performance (a Windows port is likely possible, but would need extensive testing).
 
 ## For Users
 
