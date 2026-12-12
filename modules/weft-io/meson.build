@@ -1,7 +1,7 @@
 # Build definitions for module: weft-io
 
-# Host library for Weft boards, from the Weft repository (https://github.com/syntalos/weft)
-weft_dep = dependency('weft', fallback: ['weft', 'weft_dep'])
+# Host library for Weft boards
+weft_dep = dependency('weft', static: true, fallback: ['weft', 'weft_dep'])
 
 module_hdr = [
     'weftiomodule.h',
