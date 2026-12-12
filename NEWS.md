@@ -1,3 +1,98 @@
+Version 3.3.0
+-------------
+Released: 2026-12-12
+
+### Notes:
+ * This release introduces EDL Doctor, to repair interrupted Syntalos recordings.
+   It may help out in an emergency, to recover broken data. It can also be used to fold externally
+   generated data (e.g. from SpikeGLX) into the EDL directory layout.
+ * This release introduces support for p5.js, for artistic and latency-insensitive display
+   and visualization purposes.
+ * A new module for Weft-based serial communication with Raspberry Pi Pico devices was added,
+   for low-latency, hardware-timestamped serial I/O.
+
+### Features:
+ * weft-io: New module to interface with hardware that uses the Weft serial protocol
+ * p5sketch: New module to write scripts with p5.js for visual displays (if latency is not a concern)
+ * videorecorder: Allow selecting the encoder speed preset
+ * videorecorder: Simplify setting the SVT-AV1 level of parallelism
+ * videotransform: Update icon to be a bit more visually distinct
+ * intan-rhx: Sync with upstream: 3.5.0 -> 3.5.2
+ * pyscript: Service the link via its event fd instead of polling it
+ * cpp-workbench: Run the example template in a Qt event loop
+ * spikeglx: Provide the remote side with the dataset name we picked as well
+ * zarrwriter: Update the array metadata with every chunk
+ * mlink: Allow mlink modules to mark output ports as dormant
+ * mlink: Add an event file descriptor to service the link from an event loop
+ * mlink: Report everything the link has to do on its event descriptor
+ * datactl: Make the logging macros public API
+ * python: Expose the event descriptor of the link
+ * modules: Allow setting the module color in module.toml
+ * tests: Skip tests that need network access if SY_TEST_NO_NET is set
+ * Update the Syntalos logo icon
+ * graph: Mark a failed module with a pulsing red frame and halo, instead of red tint
+ * datactl: Sync tsync entries to disk while a run is in progress
+ * datactl: Implement provisional saving of EDL metadata
+ * datactl: Add functions to check and repair broken tsync files
+ * engine: Save provisional experiment metadata early in a run
+ * edl: Implement EDL data loading from disk
+ * edl: Make sure saved metadata survives a power loss scenario
+ * edl: Save a dataset's valid metadata even if some of its data is invalid
+ * edl: Fix file names of data when it is registered
+ * engine: Keep a run with a stalled module recoverable
+ * Add EDL Doctor: Repairs broken EDL data and merges external data in
+
+### Bugfixes:
+ * camera-arv: Compare restored camera features by name, not by position
+ * camera-lc: Apply resolution and framerate changes to the camera right away
+ * camera-lc: Follow libcamera's hotplug notifications to refresh cameras
+ * videorecorder: Find recorded files by the name they are written with
+ * videorecorder: Fail if SVT-AV1 rejects one of our parameters
+ * videorecorder: Keep live SVT-AV1 encoding at a level of parallelism of 4 to 5
+ * pyscript: Run scripts as __main__
+ * pyscript: Service the link via its event descriptor while idle
+ * pyscript: Quit on a termination signal while idle
+ * hwline-userctl: Read all pending readings since the last tick
+ * hwline-userctl: Let inputs choose a pull resistor, fix pin setup
+ * zarrwriter/jsonwriter: Store the line IDs of line streams
+ * python: Add PULL_DEFAULT line mode and LinePull, make flags IntFlags
+ * python: Report a module as not running once a shutdown is pending
+ * mlink: Make the rate limit of input ports work again
+ * mlink: Forget the input rate limits of a worker that is restarted
+ * mlink: Apply port titles on port change requests, not just at creation
+ * mlink: Line-buffer the output of module workers
+ * mlink: Tell workers when a port change was refused
+ * mlink: Use our iceoryx2 config for the signal handler node
+ * mlink: Don't hand out the previous run's default dataset
+ * mlink: Save module metadata even if a run is never stopped properly
+ * mlink: Refuse to add data to EDL groups that don't belong to the current run
+ * mlink: Don't silently drop attributes set on EDL groups
+ * mlink: Use the master experiment time origin for workers
+ * graph: Keep all connections when a module changes its ports
+ * tests: Show the output of Syntalos when a project test times out
+ * engine: Be more explicit before deleting an unfinished recording
+ * engine: Delay & debounce USB hotplug events
+ * uuid: Only accept canonical UUIDs from hex strings
+ * edl: Never list a file twice when resolving scan patterns
+ * edl: Atomically replace EDL metadata files
+ * edl: Remove an outdated attributes file when a unit has no attributes
+ * edl: Flush a unit's directory only once, and only fail if flushing fails
+ * edl: Report problems with scanning a dataset for its data
+ * edl: Only remove attributes files a unit wrote or loaded itself
+ * edl: Never let data take the name of the metadata describing it
+ * edl: Let only Syntalos save the groups of modules in their own process
+ * datactl: edl: Sort files that share a suffix without it
+ * project: Refuse loading a project with the wrong file extension
+
+### Miscellaneous:
+ * Enable Qt's strict compile mode for the whole project
+ * mlink: Add a function to run code in the main link event thread
+ * videorecorder: Define the framerate limit of SVT-AV1 in the codec table
+ * tests: Check EDL data of a module running in its own process
+
+### Contributors:
+ Matthias Klumpp, Victor Negîrneac
+
 Version 3.2.2
 -------------
 Released: 2026-10-28

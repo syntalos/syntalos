@@ -1,6 +1,35 @@
 # What's-New entries shown after a Syntalos upgrade.
 
 [[entry]]
+version = "3.3.0"
+title = "Welcome to Syntalos 3.3!"
+body = """
+<p>Syntalos 3.3 makes recordings much more robust against crashes and power
+loss, and adds a few new modules and tools.</p>
+
+<h3>What's new</h3>
+<ul>
+  <li>New <em>EDL Doctor</em> tool, to repair interrupted recordings. It can also
+      fold externally generated data (e.g. from SpikeGLX) into the EDL directory layout.</li>
+  <li>Recordings survive problems better: Metadata and timestamps are saved while
+      a run is in progress, and a run with a stalled module stays recoverable.</li>
+  <li>New <em>p5.js Sketch</em> module, to create visual displays with p5.js
+      (for artistic use and wherever latency is not a concern).</li>
+  <li>New <em>Weft IO</em> module, for low-latency, hardware-timestamped serial I/O
+      with Raspberry Pi Pico devices running the Weft protocol.</li>
+  <li>The <em>Video Recorder</em> lets you choose the encoder speed preset, and
+      setting the SVT-AV1 level of parallelism is simpler now.</li>
+  <li>A failed module is now marked with a pulsing red frame in the module graph.</li>
+  <li>... and many more changes and fixes!</li>
+</ul>
+
+<h3>Heads-up</h3>
+<p>Support for the SDK behind the <code>camera-tis</code> module has been
+discontinued by The Imaging Source. The module is now disabled by default for
+builds from source, and will not be available on all platforms going forward.</p>
+"""
+
+[[entry]]
 version = "3.2.1"
 title = "Welcome to Syntalos 3.2.1!"
 body = """
