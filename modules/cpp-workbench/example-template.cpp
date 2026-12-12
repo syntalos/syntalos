@@ -1,6 +1,7 @@
 
 #include <QDebug>
 #include <QCoreApplication>
+#include <QSocketNotifier>
 #include <syntalos-mlink>
 
 using namespace Syntalos;
@@ -19,7 +20,7 @@ public:
         m_tabOut = registerOutputPortOrAbort<TableRow>("table-out", "Example Out");
         registerInputPortOrAbort<TableRow>("table-in", "Example In", this, &MyCppModule::onTableDataReceived);
 
-        // notify that initialization is done and the module is idle now
+        // Notify that initialization is done and the module is idle now
         setState(ModuleState::IDLE);
     }
 
@@ -60,11 +61,17 @@ int main(int argc, char *argv[])
     // Initialize link to Syntalos. There can only be one.
     auto slink = initSyntalosModuleLink();
 
-    // Create & run module
+    // Create module
     auto mod = std::make_unique<MyCppModule>(slink.get());
-    slink->awaitDataForever([]() {
-        QCoreApplication::processEvents();
+
+    // Process messages from Syntalos in the Qt event loop whenever there are any.
+    QSocketNotifier linkNotifier(slink->eventFd(), QSocketNotifier::Read);
+    QObject::connect(&linkNotifier, &QSocketNotifier::activated, &a, [&]() {
+        slink->awaitData(0);
+
+        if (slink->isShutdownPending())
+            a.quit();
     });
 
-    return 0;
+    return a.exec();
 }
