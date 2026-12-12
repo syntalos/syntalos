@@ -163,6 +163,7 @@ public:
      * @brief State of the data described by this unit.
      *
      * Saved as the `state` entry of the manifest, which is omitted for complete units.
+     * An explicit `state = 'complete'` entry is read as a complete unit as well.
      */
     EDLUnitState state() const;
     void setState(EDLUnitState state);

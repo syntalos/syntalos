@@ -709,6 +709,10 @@ private slots:
         QVERIFY(loadError().contains("unsupported EDL format version"));
         writeForeign("format_version = '1'\ntype = 'dataset'\nstate = 'bogus'\n");
         QVERIFY(loadError().contains("unknown state"));
+        writeForeign("format_version = '1'\ntype = 'dataset'\nstate = 'complete'\n");
+        auto explicitComplete = EDLCollection::load(collectionPath);
+        QVERIFY(explicitComplete.has_value());
+        QCOMPARE((*explicitComplete)->datasetByName("foreign").value_or(nullptr)->state(), EDLUnitState::COMPLETE);
         writeForeign("format_version = '1'\ntype = 'dataset'\ntime_created = 5\n");
         QVERIFY(loadError().contains("invalid creation time"));
         writeForeign("format_version = '1'\ntype = 'dataset'\ntime_created = 9999-12-31T23:59:59Z\n");
@@ -729,7 +733,7 @@ private slots:
             "format_version = '1'\ntype = 'dataset'\nstate = 'recording'\n"
             "[data]\nscan_pattern = '*.bin'\n[[data_aux]]\nscan_pattern = '*.tsync'\n");
         QCOMPARE(loadError(), std::string{});
-        for (const auto &finalState : {"", "state = 'recovered'\n"}) {
+        for (const auto &finalState : {"", "state = 'complete'\n", "state = 'recovered'\n"}) {
             writeForeign(
                 std::format("format_version = '1'\ntype = 'dataset'\n{}[data]\nscan_pattern = '*.bin'\n", finalState));
             QVERIFY(loadError().contains("not being recorded anymore"));

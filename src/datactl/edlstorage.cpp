@@ -189,7 +189,7 @@ static std::string edlUnitStateToString(EDLUnitState state)
 
 static std::optional<EDLUnitState> edlUnitStateFromString(const std::string &str)
 {
-    if (str.empty())
+    if (str.empty() || str == "complete")
         return EDLUnitState::COMPLETE;
     if (str == "recording")
         return EDLUnitState::RECORDING;
