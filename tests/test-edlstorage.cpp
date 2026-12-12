@@ -355,6 +355,55 @@ private slots:
         QVERIFY2(err.isEmpty(), qPrintable(err));
         QCOMPARE(partNames(manifest.value("data")), (QStringList{"a.bin", "b.bin"}));
         QCOMPARE(manifest.value("data_aux").toList().size(), 1);
+
+        // a video that was stopped and started again lists its timestamp files in the same order
+        // as its sections, also if the data pattern matches the timestamp files as well
+        auto video = collection->datasetByName("video", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        video->setDataScanPattern("cam*", "Video");
+        video->addAuxDataScanPattern("cam*.tsync", "Video timestamps");
+        writeFiles(
+            video->path(),
+            {"cam_1.mkv",
+             "cam_1_timestamps.tsync",
+             "cam_2.mkv",
+             "cam_2_timestamps.tsync",
+             "cam_10.mkv",
+             "cam_10_timestamps.tsync",
+             "cam_sec1_1.mkv",
+             "cam_sec1_1_timestamps.tsync"});
+        auto sections = collection->datasetByName("sections", EDLCreateFlag::MUST_CREATE).value_or(nullptr);
+        sections->setDataScanPattern("cam*", "Video");
+        sections->addAuxDataScanPattern("cam*.tsync", "Video timestamps");
+        writeFiles(
+            sections->path(),
+            {"cam.mkv",
+             "cam_timestamps.tsync",
+             "cam_sec1.mkv",
+             "cam_sec1_timestamps.tsync",
+             "cam_sec2.mkv",
+             "cam_sec2_timestamps.tsync"});
+        QVERIFY(video->save().has_value());
+        QVERIFY(sections->save().has_value());
+
+        manifest = parseTomlFile(QString::fromStdString((video->path() / "manifest.toml").string()), err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(
+            partNames(manifest.value("data")),
+            (QStringList{"cam_1.mkv", "cam_2.mkv", "cam_10.mkv", "cam_sec1_1.mkv"}));
+        QCOMPARE(
+            partNames(manifest.value("data_aux").toList().value(0)),
+            (QStringList{
+                "cam_1_timestamps.tsync",
+                "cam_2_timestamps.tsync",
+                "cam_10_timestamps.tsync",
+                "cam_sec1_1_timestamps.tsync"}));
+
+        manifest = parseTomlFile(QString::fromStdString((sections->path() / "manifest.toml").string()), err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(partNames(manifest.value("data")), (QStringList{"cam.mkv", "cam_sec1.mkv", "cam_sec2.mkv"}));
+        QCOMPARE(
+            partNames(manifest.value("data_aux").toList().value(0)),
+            (QStringList{"cam_timestamps.tsync", "cam_sec1_timestamps.tsync", "cam_sec2_timestamps.tsync"}));
     }
 
     void runEDLLoad()
@@ -1147,6 +1196,38 @@ private slots:
         QCOMPARE(files[4], "test_9.mkv");
         QCOMPARE(files[5], "test_10.mkv");
         QCOMPARE(files[6], "test_11.mkv");
+
+        // video sections and their timestamps must end up in the same order
+        using StrList = std::vector<std::string>;
+        StrList videos{"cam_sec2.mkv", "cam_sec10.mkv", "cam.mkv", "cam_sec1.mkv"};
+        edl::naturalNumListSort(videos);
+        QCOMPARE(videos, (StrList{"cam.mkv", "cam_sec1.mkv", "cam_sec2.mkv", "cam_sec10.mkv"}));
+        StrList tsyncs{
+            "cam_sec2_timestamps.tsync",
+            "cam_sec10_timestamps.tsync",
+            "cam_timestamps.tsync",
+            "cam_sec1_timestamps.tsync"};
+        edl::naturalNumListSort(tsyncs);
+        QCOMPARE(
+            tsyncs,
+            (StrList{
+                "cam_timestamps.tsync",
+                "cam_sec1_timestamps.tsync",
+                "cam_sec2_timestamps.tsync",
+                "cam_sec10_timestamps.tsync"}));
+
+        // sections of sliced videos
+        StrList slices{"cam_sec1_1.mkv", "cam_2.mkv", "cam_10.mkv", "cam_1.mkv", "cam_sec1_2.mkv"};
+        edl::naturalNumListSort(slices);
+        QCOMPARE(slices, (StrList{"cam_1.mkv", "cam_2.mkv", "cam_10.mkv", "cam_sec1_1.mkv", "cam_sec1_2.mkv"}));
+
+        // a shared suffix does not cut numbers in two
+        StrList numbers{"rows_21.tsv", "rows_101.tsv", "rows_1.tsv", "rows_11.tsv"};
+        edl::naturalNumListSort(numbers);
+        QCOMPARE(numbers, (StrList{"rows_1.tsv", "rows_11.tsv", "rows_21.tsv", "rows_101.tsv"}));
+        StrList single{"cam.mkv"};
+        edl::naturalNumListSort(single);
+        QCOMPARE(single, StrList{"cam.mkv"});
     }
 
     void runUuidTest()

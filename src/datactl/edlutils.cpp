@@ -27,6 +27,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Syntalos::edl
@@ -258,9 +259,35 @@ toml::table toTomlTable(const std::map<std::string, MetaValue> &attrs)
 
 void naturalNumListSort(std::vector<std::string> &list)
 {
-    std::sort(list.begin(), list.end(), [](const std::string &a, const std::string &b) {
-        return strverscmp(a.c_str(), b.c_str()) < 0;
+    if (list.size() < 2)
+        return;
+
+    // Find the suffix all strings end with, e.g. "_timestamps.tsync", to sort them without it.
+    // Otherwise "cam_sec1_timestamps.tsync" would come before "cam_timestamps.tsync", while
+    // "cam.mkv" comes before "cam_sec1.mkv".
+    const auto &first = list.front();
+    std::size_t suffixLen = first.size();
+    for (const auto &str : list) {
+        std::size_t len = 0;
+        while (len < suffixLen && len < str.size() && str[str.size() - 1 - len] == first[first.size() - 1 - len])
+            len++;
+        suffixLen = len;
+    }
+    // never cut a number in two
+    while (suffixLen > 0 && std::isdigit(static_cast<unsigned char>(first[first.size() - suffixLen])))
+        suffixLen--;
+
+    std::vector<std::pair<std::string, std::string>> keyed;
+    keyed.reserve(list.size());
+    for (auto &str : list) {
+        auto key = str.substr(0, str.size() - suffixLen);
+        keyed.emplace_back(std::move(key), std::move(str));
+    }
+    std::sort(keyed.begin(), keyed.end(), [](const auto &a, const auto &b) {
+        return strverscmp(a.first.c_str(), b.first.c_str()) < 0;
     });
+    for (std::size_t i = 0; i < keyed.size(); i++)
+        list[i] = std::move(keyed[i].second);
 }
 
 std::string guessContentType(const fs::path &filePath, bool onlyCertain)

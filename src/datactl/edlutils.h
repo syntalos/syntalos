@@ -84,6 +84,9 @@ MetaStringMap fromTomlTable(const toml::table &tab);
  *
  * This sorts text alphabetically, but treats sequences of digits as numbers.
  * For example, "file2" will come before "file10".
+ * A suffix that all strings end with is ignored, so a string that is the start of
+ * another one comes first: "cam_timestamps.tsync" comes before "cam_sec1_timestamps.tsync",
+ * like "cam.mkv" comes before "cam_sec1.mkv".
  */
 void naturalNumListSort(std::vector<std::string> &list);
 
