@@ -422,7 +422,7 @@ private Q_SLOTS:
         QCOMPARE(sglxData->dataFile().fileType, std::string("spikeglx"));
         QCOMPARE(sglxData->dataFile().parts.size(), 1UL);
         QCOMPARE(QString::fromStdString(sglxData->dataFile().parts[0].filename), runName + QStringLiteral("_g0"));
-        QCOMPARE(sglxData->attributes().at("sync_dataset"), MetaValue{"sglx-remote"});
+        QCOMPARE(sglxData->attributes().at("remote_ctl_dataset"), MetaValue{"sglx-remote"});
         const auto doctorInfo = std::get<MetaStringMap>(
             static_cast<const MetaValue::Base &>(sglxData->attributes().at("edl_doctor")));
         QCOMPARE(doctorInfo.at("source_dir"), MetaValue{"../../../sglx"});

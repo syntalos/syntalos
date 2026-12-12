@@ -175,7 +175,7 @@ MetaStringMap SglxSource::dataAttributes(
 {
     MetaStringMap attrs;
     attrs["run_name"] = data.first().name.toStdString();
-    attrs["sync_dataset"] = link.nameInGroup.toStdString();
+    attrs["remote_ctl_dataset"] = link.nameInGroup.toStdString();
 
     // map the name of each stream to the sample count file the module wrote for it
     const auto syncSuffix = QStringLiteral("-samplecount.tsync");
