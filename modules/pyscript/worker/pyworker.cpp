@@ -253,10 +253,6 @@ bool PyWorker::prepareRun()
         return false;
     }
 
-    // Get the main processing loop of this run ready and have it wait for the start signal
-    // It is the "executePythonRunFn" function that will emit the READY state to master in this case.
-    QTimer::singleShot(0, this, &PyWorker::executePythonRunFn);
-
     return true;
 }
 
@@ -277,6 +273,9 @@ void PyWorker::start()
     }
 
     m_running = true;
+
+    // call the Python run function once we are back in the event loop
+    QTimer::singleShot(0, this, &PyWorker::executePythonRunFn);
 }
 
 bool PyWorker::stop()
@@ -391,58 +390,24 @@ void PyWorker::emitPyError()
 
 void PyWorker::executePythonRunFn()
 {
-    // don't attempt to run if we have already failed
-    if (m_link->state() == ModuleState::ERROR)
+    // don't attempt to run if we have already failed, or the run was stopped before we got here
+    if (!m_running || m_link->state() == ModuleState::ERROR)
         return;
 
-    // find the "run" function - if it does not exist, we will create
-    // our own run function that does only listen for messages.
-    py::object pyFnRun = py::none();
-    if (py::globals().contains("run"))
-        pyFnRun = py::globals()["run"];
+    // find the "run" function - if it does not exist, the Qt event loop
+    // processes all messages until the run is stopped.
+    if (!py::globals().contains("run"))
+        return;
+    py::object pyFnRun = py::globals()["run"];
+    if (pyFnRun.is_none())
+        return;
 
-    // signal that we are ready now, preparations are done
-    m_link->setState(ModuleState::READY);
-
-    // while we are not running, wait for the start signal
+    // the Python run function services the link by itself
     setLinkServiced(false);
-    while (!m_running) {
-        m_link->awaitData(1 * 1000); // 1ms timeout
-        QCoreApplication::processEvents();
-
-        // exit promptly on SIGTERM/SIGINT so the outer exec() can process the quit.
-        if (m_link->isShutdownPending()) {
-            qApp->quit();
-            return;
-        }
-
-        if (m_link->state() == ModuleState::ERROR) {
-            // bail out if any error was raised
-            setLinkServiced(true);
-            return;
-        }
-    }
-
-    m_link->setState(ModuleState::RUNNING);
-    if (pyFnRun.is_none()) {
-        // we have no run function, so we just listen for events implicitly
-        while (m_running) {
-            m_link->awaitData(100 * 1000); // 100ms timeout
-            QCoreApplication::processEvents();
-
-            // nobody else quits for us on SIGTERM/SIGINT, the link is not serviced by the event loop here
-            if (m_link->isShutdownPending()) {
-                qApp->quit();
-                return;
-            }
-        }
-    } else {
-        // call the run function
-        try {
-            pyFnRun();
-        } catch (py::error_already_set &e) {
-            raiseError(e.what());
-        }
+    try {
+        pyFnRun();
+    } catch (py::error_already_set &e) {
+        raiseError(e.what());
     }
 
     // we aren't ready anymore,
