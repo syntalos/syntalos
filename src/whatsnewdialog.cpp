@@ -20,6 +20,7 @@
 #include "whatsnewdialog.h"
 #include "ui_whatsnewdialog.h"
 
+#include <algorithm>
 #include <QDesktopServices>
 #include <QFile>
 #include <QIcon>
@@ -27,6 +28,7 @@
 #include <QUrl>
 #include <QVariantHash>
 #include <QVariantList>
+#include <QVersionNumber>
 
 #include "utils/misc.h"
 #include "utils/tomlutils.h"
@@ -61,7 +63,11 @@ static QIcon themeIconWithFallbacks(const QString &name, const QStringList &fall
     return QIcon::fromTheme(name);
 }
 
-static QVariantHash findEntry(const QString &version)
+/**
+ * Collect all entries for versions newer than @previousVersion, up to and
+ * including @currentVersion, with the newest version first.
+ */
+static QList<QVariantHash> findEntries(const QString &previousVersion, const QString &currentVersion)
 {
     QFile rc(QStringLiteral(":/texts/whatsnew.toml"));
     if (!rc.open(QIODevice::ReadOnly))
@@ -72,14 +78,29 @@ static QVariantHash findEntry(const QString &version)
     if (!parseError.isEmpty())
         return {};
 
+    const auto prevVer = QVersionNumber::fromString(previousVersion);
+    const auto curVer = QVersionNumber::fromString(currentVersion);
+
+    QList<std::pair<QVersionNumber, QVariantHash>> found;
     const auto entries = data.value("entry", QVariantList()).toList();
     for (const auto &v : entries) {
         const auto entry = v.toHash();
-        if (entry.value("version").toString() == version)
-            return entry;
+        const auto entryVer = QVersionNumber::fromString(entry.value("version").toString());
+        if (entryVer.isNull())
+            continue;
+        if (entryVer > prevVer && entryVer <= curVer)
+            found.append({entryVer, entry});
     }
 
-    return {};
+    std::stable_sort(found.begin(), found.end(), [](const auto &a, const auto &b) {
+        return a.first > b.first;
+    });
+
+    QList<QVariantHash> result;
+    result.reserve(found.size());
+    for (const auto &[ver, entry] : found)
+        result.append(entry);
+    return result;
 }
 
 WhatsNewDialog::WhatsNewDialog(const QString &previousVersion, const QString &currentVersion, QWidget *parent)
@@ -89,7 +110,12 @@ WhatsNewDialog::WhatsNewDialog(const QString &previousVersion, const QString &cu
     ui->setupUi(this);
     setWindowTitle(QStringLiteral("Syntalos has been updated"));
 
-    const auto entry = findEntry(currentVersion);
+    const auto entries = findEntries(previousVersion, currentVersion);
+    QVariantHash currentEntry;
+    if (!entries.isEmpty()
+        && QVersionNumber::fromString(entries.first().value("version").toString())
+               == QVersionNumber::fromString(currentVersion))
+        currentEntry = entries.first();
 
     // Banner icon (theme-driven, with safe fallbacks)
     const QIcon bannerIcon = themeIconWithFallbacks(
@@ -99,7 +125,7 @@ WhatsNewDialog::WhatsNewDialog(const QString &previousVersion, const QString &cu
     setWindowIcon(bannerIcon);
 
     // Title
-    const auto title = entry.value("title").toString().trimmed();
+    const auto title = currentEntry.value("title").toString().trimmed();
     if (title.isEmpty())
         ui->titleLabel->setText(QStringLiteral("Welcome to Syntalos %1!").arg(currentVersion));
     else
@@ -122,7 +148,22 @@ WhatsNewDialog::WhatsNewDialog(const QString &previousVersion, const QString &cu
     bodyPalette.setColor(QPalette::Normal, QPalette::Base, this->palette().color(QPalette::Normal, QPalette::Window));
     ui->bodyBrowser->setPalette(bodyPalette);
 
-    const auto bodyHtml = entry.value("body").toString().trimmed();
+    QString bodyHtml;
+    if (entries.size() == 1 && !currentEntry.isEmpty()) {
+        bodyHtml = currentEntry.value("body").toString().trimmed();
+    } else {
+        // show the highlights of every release since the previous version, each in its own section
+        for (const auto &entry : entries) {
+            const auto entryBody = entry.value("body").toString().trimmed();
+            if (entryBody.isEmpty())
+                continue;
+            if (!bodyHtml.isEmpty())
+                bodyHtml += QStringLiteral("<hr/>");
+            bodyHtml += QStringLiteral("<h2>Syntalos %1</h2>").arg(entry.value("version").toString().toHtmlEscaped());
+            bodyHtml += entryBody;
+        }
+    }
+
     QString finalBody = QString::fromUtf8(kBodyCss);
     if (isDevBuild) {
         finalBody += QStringLiteral("<p><b>This is a development version that contains unreleased changes!</b></p>");
