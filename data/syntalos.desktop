@@ -1,6 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Syntalos
+Comment= Multi-modal data acquisition and flexible control for scientific experiments
 Exec=syntalos
 Icon=syntalos
 Terminal=false

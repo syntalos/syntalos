@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Syntalos EDL Doctor
-Comment=Repair interrupted recordings and merge external data into them
+Name=EDL Doctor
+Comment=Repair interrupted EDL recordings and merge external data into them
 Exec=syntalos-edldoctor
 Icon=org.syntalos.syntalos.edldoctor
 Terminal=false
