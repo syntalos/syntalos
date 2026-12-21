@@ -73,6 +73,18 @@ void SyP5SchemeHandler::requestStarted(QWebEngineUrlRequestJob *job)
     QString baseDir;
     QString limitDir; // a directory the files have to be in, even if baseDir is a symlink
     if (host == "app"_L1) {
+        // QtWebEngine >= 6.140 refuses to load qrc:// URLs into pages of our scheme,
+        // so we hand out the Qt WebChannel client library ourselves
+        if (path == "qtwebchannel/qwebchannel.js"_L1) {
+            auto *file = new QFile(u":/qtwebchannel/qwebchannel.js"_s, job);
+            if (!file->open(QIODevice::ReadOnly)) {
+                SY_LOG_WARNING(logScheme, "Unable to read the Qt WebChannel client library");
+                job->fail(QWebEngineUrlRequestJob::RequestFailed);
+                return;
+            }
+            job->reply("text/javascript", file);
+            return;
+        }
         baseDir = m_moduleDir;
     } else if (host == "assets"_L1) {
         baseDir = AssetManager::assetRootDir();

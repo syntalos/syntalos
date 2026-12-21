@@ -31,7 +31,8 @@ namespace Syntalos::P5
  * @brief Serves everything the module's web pages load.
  *
  * URL layout:
- *  - sy-p5://app/<path>     files from the module directory (studio/, stage/)
+ *  - sy-p5://app/<path>     files from the module directory (studio/, stage/), and
+ *                           app/qtwebchannel/qwebchannel.js from the Qt WebChannel resources
  *  - sy-p5://assets/<path>  downloaded libraries
  *  - sy-p5://sketch/<path>  the Stage page (index.html), the sketch (sketch.js) and the Web Worker
  *                           for video frames (frame-socket.js), then the files of the sketch
