@@ -1152,7 +1152,21 @@ SyntalosLink::SyntalosLink(const std::string &instanceId)
     setState(ModuleState::INITIALIZING);
 }
 
-SyntalosLink::~SyntalosLink() = default;
+SyntalosLink::~SyntalosLink()
+{
+    // Ports may outlive the link, e.g. if a Python script still holds them. An open connection
+    // would keep our node alive and leave it behind as dead node once this process exits.
+    for (auto &iport : d->inPortInfo) {
+        iport->d->ioxGuard.reset();
+        iport->d->ioxSub.reset();
+        iport->d->connected = false;
+    }
+    for (auto &oport : d->outPortInfo) {
+        oport->d->ioxGuard.reset();
+        oport->d->ioxPub.reset();
+        oport->d->connected = false;
+    }
+}
 
 std::string SyntalosLink::instanceId() const
 {

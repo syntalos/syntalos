@@ -52,6 +52,9 @@ static auto safeReceive(Sub &sub) -> std::remove_cvref_t<decltype(sub.receive().
     return std::move(result).value();
 }
 
+/// Time a worker has to finish its work and answer a stop request, before we kill it
+static constexpr int WORKER_STOP_TIMEOUT_SEC = 30;
+
 enum class IpcCallFlag {
     None = 0x0,
     TimeoutIsError = 0x1, ///< Treat timeouts as an error
@@ -675,6 +678,8 @@ public:
     bool moduleNameApplied = false; // True if the worker acknowledged the current module name
 
     bool portChangesAllowed = true;     // false while this module is prepared for a run or running
+    bool workerPrepared = false;        // true from a successful prepare() until the stop request was handled
+    bool workerKilled = false;          // true while we kill a worker that does not respond
     bool dormantChangesAllowed = false; // true only while the worker prepares a run
     QHash<std::string, std::shared_ptr<VarStreamInputPort>> inPortIdMap;
     QHash<QString, uint> inPortThrottle; /// rate limits the worker asked for, by port ID
@@ -996,6 +1001,9 @@ public:
                 self->handleIncomingControl();
                 if (timeoutSec > 4)
                     qApp->processEvents();
+            } else {
+                // no events are processed here, so QProcess has to check explicitly if the worker has quit
+                proc->waitForFinished(0);
             }
 
             std::this_thread::sleep_for(microseconds_t(5 * timeoutSec));
@@ -1214,9 +1222,25 @@ MLinkModule::MLinkModule(QObject *parent)
         static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
         this,
         [this](int exitCode, QProcess::ExitStatus exitStatus) {
+            const auto wasPrepared = std::exchange(d->workerPrepared, false);
+
+            // A worker that did not exit cleanly stays connected to its senders, which then wait
+            // forever for it to make room. iceoryx2 leaves it to us to look for dead nodes.
+            if (d->node.has_value())
+                IOX2_DISCARD_RESULT(d->node->try_cleanup_dead_nodes());
+
+            // whoever killed the worker reports the reason
+            if (d->workerKilled)
+                return;
+
             if (exitStatus == QProcess::CrashExit) {
                 raiseError(QStringLiteral("Module process crashed with exit code %1! Check the log for details.")
                                .arg(exitCode));
+            } else if (wasPrepared) {
+                // nobody asked the worker to quit, and the run can not go on without it
+                raiseError(
+                    QStringLiteral("Module process quit unexpectedly with exit code %1! Check the log for details.")
+                        .arg(exitCode));
             }
         });
 
@@ -1596,6 +1620,9 @@ void MLinkModule::terminateProcess()
 {
     // control polling in the GUI thread is only needed while the worker is alive
     d->ctlEventTimer->stop();
+
+    // the worker is supposed to quit now
+    d->workerPrepared = false;
 
     if (!isProcessRunning())
         return;
@@ -2115,6 +2142,9 @@ bool MLinkModule::prepare(const RunInfo &info)
         });
     d->outPortSubs.clear();
 
+    // from here on, the worker must stay alive until the run is stopped
+    d->workerPrepared = true;
+
     return true;
 }
 
@@ -2186,16 +2216,49 @@ void MLinkModule::preStop()
     // still sends, until the worker has acknowledged the request to stop.
     if (isProcessRunning()) {
         // remember what the worker consumed during this run and which priority it ran at,
-        // for the run statistics (transient workers exit on their own after the stop request)
+        // for the run statistics (transient workers are terminated once they have stopped)
         d->lastWorkerUsage = readProcessUsage(d->proc->processId());
         d->lastWorkerSchedInfo = readProcessSchedInfo(d->proc->processId());
 
-        d->callClientSimple<StopRequest>(this, STOP_CALL_ID, [](auto &) {}, 15);
+        const auto response = d->callClientSimple<StopRequest, DoneResponse>(
+            this,
+            STOP_CALL_ID,
+            [](auto &) {},
+            WORKER_STOP_TIMEOUT_SEC,
+            IpcCallFlag::None);
+
+        // The worker may quit from here on. It may also never have been prepared, as we get here
+        // as well if the run could not be started.
+        const auto wasPrepared = std::exchange(d->workerPrepared, false);
+
+        if (response.has_value() || !isProcessRunning())
+            return;
+
+        if (wasPrepared) {
+            // A worker that does not answer has stopped reading its data as well. Anything that still
+            // sends to it would wait forever, including the stream exporter that is stopped after us.
+            LOG_WARNING(
+                m_log,
+                "Module process {} did not respond to the stop request. Killing it.",
+                d->proc->program());
+            d->workerKilled = true;
+            d->proc->kill();
+            d->proc->waitForFinished(5000);
+            d->workerKilled = false;
+
+            // reporting an error may block on a dialog, so the worker has to be gone before
+            raiseError(QStringLiteral("Module did not respond to the request to stop, its process was killed."));
+        } else {
+            // Nothing was sent to this worker yet, so nobody waits for it. It may just be busy,
+            // e.g. with an open settings dialog, and killing it would lose its unsaved settings.
+            raiseError(QStringLiteral("Module did not respond to the request to stop."));
+        }
     }
 }
 
 void MLinkModule::stop()
 {
+    d->workerPrepared = false;
     AbstractModule::stop();
 
     // our thread has finished, so we handle the control messages again
